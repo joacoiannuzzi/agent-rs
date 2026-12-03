@@ -14,7 +14,7 @@ use eframe::egui::{self, Key, KeyboardShortcut, Margin, Modifiers};
 use egui_commonmark::CommonMarkCache;
 
 use self::action::Action;
-use self::state::{Composer, LoginState, ModelsState};
+use self::state::{ChatDialog, Composer, LoginState, ModelsState, Search};
 use crate::auth::Account;
 use crate::backend::{Backend, BackendEvent};
 use crate::chats::{ChatId, ChatStore, Chats};
@@ -23,6 +23,7 @@ use crate::conversation::{Conversation, Status};
 use crate::settings::Settings;
 
 const NEW_CHAT_SHORTCUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::N);
+const SEARCH_SHORTCUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::K);
 
 pub struct AgentApp {
     backend: Backend,
@@ -43,6 +44,9 @@ pub struct AgentApp {
     bypass_permissions: bool,
     /// The dialog confirming bypass mode is open.
     confirm_bypass: bool,
+    /// The open rename or delete dialog, if any.
+    chat_dialog: Option<ChatDialog>,
+    search: Search,
     /// Shown in place of a chat that doesn't exist yet.
     blank: Conversation,
     /// Problem saving or loading chats, shown in the sidebar.
@@ -74,6 +78,8 @@ impl AgentApp {
             rounds: 0,
             bypass_permissions: false,
             confirm_bypass: false,
+            chat_dialog: None,
+            search: Search::default(),
             workdir: dirs::home_dir().unwrap_or_else(|| PathBuf::from(".")),
             blank: Conversation::default(),
             notice: (!errors.is_empty()).then(|| errors.join("\n")),
@@ -103,6 +109,9 @@ impl AgentApp {
             BackendEvent::PatchFinished { call_id, output } => {
                 self.on_patch_finished(&call_id, output)
             }
+            BackendEvent::FileToolFinished { call_id, output } => {
+                self.on_file_tool_finished(&call_id, output)
+            }
             BackendEvent::Models(Ok(models)) => {
                 if !models.iter().any(|m| m.slug == self.settings.model)
                     && let Some(first) = models.first()
@@ -117,7 +126,9 @@ impl AgentApp {
             BackendEvent::Models(Err(error)) => self.models = ModelsState::Failed(error),
             BackendEvent::Title { chat_id, result } => match result {
                 Ok(title) => {
-                    if let Some(chat) = self.chats.get_mut(&chat_id) {
+                    if let Some(chat) = self.chats.get_mut(&chat_id)
+                        && !chat.user_titled
+                    {
                         chat.title = title;
                         self.persist(&chat_id);
                     }
@@ -170,7 +181,42 @@ impl AgentApp {
             }
             Action::NewChat => self.open_chat(None),
             Action::SelectChat(id) => self.open_chat(Some(id)),
+            Action::AskDeleteChat(id) => {
+                if let Some(chat) = self.chats.get(&id) {
+                    self.chat_dialog = Some(ChatDialog::Delete {
+                        title: chat.title.clone(),
+                        id,
+                    });
+                }
+            }
+            Action::AskRenameChat(id) => {
+                if let Some(chat) = self.chats.get(&id) {
+                    self.chat_dialog = Some(ChatDialog::Rename {
+                        text: chat.title.clone(),
+                        id,
+                    });
+                }
+            }
+            Action::RenameChat(title) => {
+                if let Some(ChatDialog::Rename { id, .. }) = self.chat_dialog.take()
+                    && self.chats.rename(&id, &title)
+                {
+                    self.persist(&id);
+                }
+            }
+            Action::SetPinned(id, pinned) => {
+                if let Some(chat) = self.chats.get_mut(&id) {
+                    chat.pinned = pinned;
+                    self.persist(&id);
+                }
+            }
+            Action::CloseChatDialog => self.chat_dialog = None,
+            Action::FocusSearch => {
+                self.settings.sidebar_open = true;
+                self.search.focus = true;
+            }
             Action::DeleteChat(id) => {
+                self.chat_dialog = None;
                 if self.streaming.as_deref() == Some(id.as_str()) {
                     self.stop_turn();
                 }
@@ -244,6 +290,9 @@ impl AgentApp {
         if ui.input_mut(|i| i.consume_shortcut(&NEW_CHAT_SHORTCUT)) {
             actions.push(Action::NewChat);
         }
+        if ui.input_mut(|i| i.consume_shortcut(&SEARCH_SHORTCUT)) {
+            actions.push(Action::FocusSearch);
+        }
         let palette = theme::palette(ui.visuals());
 
         if self.settings.sidebar_open {
@@ -264,7 +313,7 @@ impl AgentApp {
                         streaming: self.streaming.as_deref(),
                         notice: self.notice.as_deref(),
                     };
-                    actions.extend(views::sidebar::show(ui, props));
+                    actions.extend(views::sidebar::show(ui, &mut self.search, props));
                 });
         }
 
@@ -276,11 +325,7 @@ impl AgentApp {
             )
             .show_separator_line(false)
             .show(ui, |ui| {
-                let chat = self
-                    .current
-                    .as_deref()
-                    .and_then(|id| self.chats.get(id))
-                    .map(|chat| (chat.id.as_str(), chat.title.as_str()));
+                let chat = self.current.as_deref().and_then(|id| self.chats.get(id));
                 let props = views::header::HeaderProps {
                     account,
                     chat,
@@ -363,6 +408,9 @@ impl eframe::App for AgentApp {
                 let mut actions = self.chat_ui(ui, &account);
                 if self.confirm_bypass {
                     actions.extend(views::bypass_dialog::show(ui.ctx()));
+                }
+                if let Some(dialog) = &mut self.chat_dialog {
+                    actions.extend(views::chat_dialog::show(ui.ctx(), dialog));
                 }
                 actions
             }

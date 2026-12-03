@@ -241,6 +241,13 @@ pub enum Icon {
     Moon,
     Monitor,
     Check,
+    /// Three dots, for a "more options" menu.
+    Dots,
+    Search,
+    Pin,
+    Pencil,
+    Copy,
+    Trash,
 }
 
 /// A square, frameless icon button that shows a rounded fill on hover.
@@ -313,6 +320,79 @@ pub fn paint_icon(ui: &Ui, icon: Icon, c: Pos2, size: f32, color: Color32) {
                     pos2(c.x - s * 0.6, c.y),
                     pos2(c.x - s * 0.15, c.y + s * 0.45),
                     pos2(c.x + s * 0.65, c.y - s * 0.5),
+                ],
+                stroke,
+            );
+        }
+        Icon::Dots => {
+            for dx in [-0.55, 0.0, 0.55] {
+                painter.circle_filled(c + vec2(s * dx, 0.0), 1.4, color);
+            }
+        }
+        Icon::Search => {
+            let center = c - vec2(s * 0.15, s * 0.15);
+            let r = s * 0.5;
+            painter.circle_stroke(center, r, stroke);
+            let d = vec2(1.0, 1.0).normalized();
+            painter.line_segment([center + d * r, c + d * s * 0.85], stroke);
+        }
+        Icon::Pin => {
+            // A pushpin: head, body, and the needle.
+            let top = c.y - s * 0.8;
+            painter.hline((c.x - s * 0.35)..=(c.x + s * 0.35), top, stroke);
+            painter.line(
+                vec![
+                    pos2(c.x - s * 0.25, top),
+                    pos2(c.x - s * 0.25, c.y - s * 0.1),
+                    pos2(c.x - s * 0.55, c.y + s * 0.2),
+                    pos2(c.x + s * 0.55, c.y + s * 0.2),
+                    pos2(c.x + s * 0.25, c.y - s * 0.1),
+                    pos2(c.x + s * 0.25, top),
+                ],
+                stroke,
+            );
+            painter.vline(c.x, (c.y + s * 0.2)..=(c.y + s * 0.85), stroke);
+        }
+        Icon::Pencil => {
+            // A pencil lying on the diagonal, tip at the bottom left.
+            let u = vec2(1.0, -1.0).normalized();
+            let n = vec2(1.0, 1.0).normalized() * s * 0.24;
+            let tip = c + vec2(-s * 0.75, s * 0.75);
+            let base = tip + u * s * 0.45;
+            let end = c + vec2(s * 0.7, -s * 0.7);
+            painter.add(egui::Shape::closed_line(
+                vec![tip, base + n, end + n, end - n, base - n],
+                stroke,
+            ));
+            painter.line_segment([base + n, base - n], stroke);
+        }
+        Icon::Copy => {
+            let back = Rect::from_min_size(c - vec2(s * 0.75, s * 0.75), vec2(s * 1.0, s * 1.0));
+            let front = back.translate(vec2(s * 0.5, s * 0.5));
+            painter.rect_stroke(
+                back,
+                CornerRadius::same(2),
+                stroke,
+                egui::StrokeKind::Inside,
+            );
+            painter.rect_filled(front, CornerRadius::same(2), ui.visuals().panel_fill);
+            painter.rect_stroke(
+                front,
+                CornerRadius::same(2),
+                stroke,
+                egui::StrokeKind::Inside,
+            );
+        }
+        Icon::Trash => {
+            let top = c.y - s * 0.55;
+            painter.hline((c.x - s * 0.75)..=(c.x + s * 0.75), top, stroke);
+            painter.hline((c.x - s * 0.25)..=(c.x + s * 0.25), top - s * 0.25, stroke);
+            painter.line(
+                vec![
+                    pos2(c.x - s * 0.55, top),
+                    pos2(c.x - s * 0.45, c.y + s * 0.8),
+                    pos2(c.x + s * 0.45, c.y + s * 0.8),
+                    pos2(c.x + s * 0.55, top),
                 ],
                 stroke,
             );

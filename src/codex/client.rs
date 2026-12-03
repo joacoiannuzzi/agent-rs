@@ -49,6 +49,8 @@ pub struct ChatRequest {
     /// Conversation so far, as Responses API items.
     pub input: Vec<Value>,
     pub tools: Vec<Value>,
+    /// Let the model call several tools in one round.
+    pub parallel_tool_calls: bool,
     /// Facts about the user's machine, appended to the system prompt.
     pub environment: String,
 }
@@ -93,7 +95,7 @@ impl CodexClient {
         on_event: impl FnMut(StreamEvent),
     ) -> Result<(), ApiError> {
         let developer_prompt = format!("{SYSTEM_PROMPT}\n\n{}", request.environment);
-        let body = self.request_body(
+        let mut body = self.request_body(
             &developer_prompt,
             &request.model,
             request.effort.as_deref(),
@@ -101,6 +103,7 @@ impl CodexClient {
             &request.tools,
             true,
         );
+        body["parallel_tool_calls"] = json!(request.parallel_tool_calls);
         self.stream(&body, on_event).await
     }
 
@@ -363,6 +366,7 @@ mod tests {
                     effort: Some("low".into()),
                     input: vec![message_item("user", "hi")],
                     tools: crate::tools::specs(true),
+                    parallel_tool_calls: true,
                     environment: "Environment: test".into(),
                 },
                 move |e| sink.lock().unwrap().push(e),
@@ -400,8 +404,10 @@ mod tests {
         );
         assert_eq!(body["tools"][0]["name"], "exec_command");
         assert_eq!(body["tools"][1]["type"], "custom");
-        assert_eq!(body["tools"][2]["type"], "web_search");
+        assert_eq!(body["tools"][2]["name"], "read_files");
+        assert_eq!(body["tools"][5]["type"], "web_search");
         assert_eq!(body["include"], json!(["reasoning.encrypted_content"]));
+        assert_eq!(body["parallel_tool_calls"], true);
     }
 
     #[tokio::test]
@@ -419,6 +425,7 @@ mod tests {
                     effort: None,
                     input: vec![],
                     tools: vec![],
+                    parallel_tool_calls: false,
                     environment: String::new(),
                 },
                 |_| {},

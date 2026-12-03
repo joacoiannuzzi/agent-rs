@@ -1,14 +1,15 @@
 use eframe::egui::{self, Align, Layout, RichText, Theme};
 
-use super::sidebar::account_menu;
+use super::sidebar::{account_menu, chat_menu};
 use crate::app::action::Action;
 use crate::app::theme::{self, Icon};
 use crate::auth::Account;
+use crate::chats::Chat;
 
 pub struct HeaderProps<'a> {
     pub account: &'a Account,
-    /// The open chat and its title; `None` for a new chat.
-    pub chat: Option<(&'a str, &'a str)>,
+    /// The open chat; `None` for a new chat.
+    pub chat: Option<&'a Chat>,
     pub sidebar_open: bool,
     /// The chosen theme; `None` follows the system.
     pub theme: Option<Theme>,
@@ -45,15 +46,10 @@ pub fn show(ui: &mut egui::Ui, props: HeaderProps<'_>) -> Option<Action> {
 
         let title_width = (ui.available_width() - 90.0).max(60.0);
         match props.chat {
-            Some((id, title)) => {
+            Some(chat) => {
                 let response =
-                    theme::dropdown_button(ui, RichText::new(title).size(15.0), title_width);
-                egui::Popup::menu(&response).show(|ui| {
-                    ui.set_min_width(160.0);
-                    if theme::menu_item(ui, None, "Delete chat", false).clicked() {
-                        action = Some(Action::DeleteChat(id.to_owned()));
-                    }
-                });
+                    theme::dropdown_button(ui, RichText::new(&chat.title).size(15.0), title_width);
+                egui::Popup::menu(&response).show(|ui| chat_menu(ui, chat, &mut action));
             }
             None => {
                 ui.add_space(8.0);

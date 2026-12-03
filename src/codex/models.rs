@@ -10,6 +10,8 @@ pub struct ModelInfo {
     pub default_effort: Option<String>,
     /// Takes `apply_patch` as a freeform tool; otherwise as a function tool.
     pub freeform_apply_patch: bool,
+    /// Can call several tools in one round. Assumed when the server doesn't say.
+    pub parallel_tool_calls: bool,
 }
 
 impl ModelInfo {
@@ -58,6 +60,7 @@ pub fn parse_models(body: &Value) -> Vec<ModelInfo> {
                 default_effort: m["default_reasoning_level"].as_str().map(str::to_owned),
                 efforts,
                 freeform_apply_patch: m["apply_patch_tool_type"].as_str() != Some("function"),
+                parallel_tool_calls: m["supports_parallel_tool_calls"].as_bool().unwrap_or(true),
                 slug,
             };
             Some((m["priority"].as_i64().unwrap_or(i64::MAX), info))
@@ -77,7 +80,8 @@ mod tests {
         let body = json!({"models": [
             {"slug": "b", "display_name": "Model B", "priority": 2,
              "supported_reasoning_levels": [{"effort": "low"}, {"effort": "high"}],
-             "default_reasoning_level": "high", "apply_patch_tool_type": "function"},
+             "default_reasoning_level": "high", "apply_patch_tool_type": "function",
+             "supports_parallel_tool_calls": false},
             {"slug": "hidden", "visibility": "hide", "priority": 0},
             {"slug": "a", "priority": 1},
         ]});
@@ -98,5 +102,6 @@ mod tests {
         );
         assert_eq!(models[0].effort_or_default(Some("low")), None);
         assert!(models[0].freeform_apply_patch && !models[1].freeform_apply_patch);
+        assert!(models[0].parallel_tool_calls && !models[1].parallel_tool_calls);
     }
 }

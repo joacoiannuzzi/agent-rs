@@ -9,6 +9,7 @@ use super::AgentApp;
 use crate::codex::{ChatRequest, StreamEvent, TitleRequest, conversation_input};
 use crate::conversation::{Message, Part, Status, ToolKind, ToolRun, ToolState, WebSearch};
 use crate::tools;
+use crate::tools::files::{self, FileCall, FileOutput};
 use crate::tools::patch::{self, PatchOutput};
 use crate::tools::shell::{self, ShellCall, ShellOutput};
 
@@ -80,16 +81,17 @@ impl AgentApp {
                     }
                     if let Some(run) = tool_run_from(&item) {
                         if run.state == ToolState::Pending {
-                            pending = Some(run.call_id.clone());
+                            pending = Some((run.call_id.clone(), run.kind));
                         }
                         reply.parts.push(Part::Tool(run));
                     }
                     reply.items.push(item);
                 }
-                if let Some(call_id) = pending
-                    && self.bypass_permissions
-                {
-                    self.run_tool(&call_id, true);
+                match pending {
+                    // Reading never needs approval.
+                    Some((call_id, ToolKind::Read)) => self.run_tool(&call_id, false),
+                    Some((call_id, _)) if self.bypass_permissions => self.run_tool(&call_id, true),
+                    _ => {}
                 }
             }
             StreamEvent::Completed => {
@@ -159,6 +161,13 @@ impl AgentApp {
                 let dir = shell::resolve_dir(run.workdir.as_deref(), &self.workdir);
                 self.backend.run_patch(call_id.to_owned(), run.command, dir);
             }
+            ToolKind::Read => match FileCall::parse(&run.name, &run.arguments) {
+                Ok(call) => {
+                    self.backend
+                        .run_file_tool(call_id.to_owned(), call, self.workdir.clone())
+                }
+                Err(text) => self.on_file_tool_finished(call_id, FileOutput { ok: false, text }),
+            },
         }
     }
 
@@ -167,7 +176,7 @@ impl AgentApp {
             if run.state == ToolState::Pending {
                 run.state = ToolState::Denied;
                 let reason = match run.kind {
-                    ToolKind::Shell => DENIED_COMMAND,
+                    ToolKind::Shell | ToolKind::Read => DENIED_COMMAND,
                     ToolKind::Patch => DENIED_PATCH,
                 };
                 run.result = Some(reason.to_owned());
@@ -195,6 +204,18 @@ impl AgentApp {
                 run.exit_code = Some(if output.success { 0 } else { 1 });
                 run.result = Some(output.for_model());
                 run.output = output.summary;
+            }
+        });
+        self.advance_turn();
+    }
+
+    pub(super) fn on_file_tool_finished(&mut self, call_id: &str, output: FileOutput) {
+        self.update_tool(call_id, |run| {
+            if run.state == ToolState::Running {
+                run.state = ToolState::Finished;
+                run.exit_code = Some(if output.ok { 0 } else { 1 });
+                run.result = Some(output.for_model());
+                run.output = output.for_display();
             }
         });
         self.advance_turn();
@@ -233,10 +254,13 @@ impl AgentApp {
     }
 
     fn request_round(&mut self, chat_id: &str) {
-        let Some((model, freeform)) = self
-            .current_model()
-            .map(|m| (m.slug.clone(), m.freeform_apply_patch))
-        else {
+        let Some((model, freeform, parallel)) = self.current_model().map(|m| {
+            (
+                m.slug.clone(),
+                m.freeform_apply_patch,
+                m.parallel_tool_calls,
+            )
+        }) else {
             self.finish_stream(Status::Failed("Choose a model to continue.".into()));
             return;
         };
@@ -248,6 +272,7 @@ impl AgentApp {
             effort: self.settings.effort.clone(),
             input: conversation_input(&chat.conversation),
             tools: tools::specs(freeform),
+            parallel_tool_calls: parallel,
             environment: self.environment(),
         };
         self.backend.send_chat(request);
@@ -310,7 +335,8 @@ them first, so be careful with anything that changes files or settings"
         };
         format!(
             "Environment:\n- Operating system: {}\n- Shell: {}\n- Default working directory: {}\n\
-- Command approval: {approval}.",
+- Command approval: {approval}.\n- `read_files`, `list_dir` and `grep_files` only read and never need \
+approval; prefer them over shell commands for looking at files.",
             std::env::consts::OS,
             shell::shell_name(),
             self.workdir.display()
@@ -338,6 +364,8 @@ fn tool_run_from(item: &Value) -> Option<ToolRun> {
         call_id: item["call_id"].as_str()?.to_owned(),
         kind: if name == patch::NAME {
             ToolKind::Patch
+        } else if files::NAMES.contains(&name.as_str()) {
+            ToolKind::Read
         } else {
             ToolKind::Shell
         },
@@ -390,10 +418,15 @@ fn prepare(
         }
         (patch::NAME, true) => checked_patch(arguments.to_owned(), None),
         (patch::NAME, false) => checked_patch(patch::patch_from_arguments(arguments)?, None),
+        (name, false) if files::NAMES.contains(&name) => {
+            let call = FileCall::parse(name, arguments)?;
+            Ok((ToolKind::Read, call.describe(), None))
+        }
         _ => Err(format!(
-            "Unknown tool `{name}`. The available tools are `{}` and `{}`.",
+            "Unknown tool `{name}`. The available tools are `{}`, `{}`, `{}`.",
             shell::NAME,
-            patch::NAME
+            patch::NAME,
+            files::NAMES.join("`, `")
         )),
     }
 }
@@ -414,7 +447,7 @@ mod tests {
         );
         assert_eq!(run.workdir.as_deref(), Some("/tmp"));
 
-        let unknown = json!({"type": "function_call", "call_id": "c2", "name": "read_file", "arguments": "{}"});
+        let unknown = json!({"type": "function_call", "call_id": "c2", "name": "delete_everything", "arguments": "{}"});
         let run = tool_run_from(&unknown).unwrap();
         assert_eq!(run.state, ToolState::Invalid);
         assert!(run.result.unwrap().contains("exec_command"));
@@ -441,6 +474,16 @@ mod tests {
             (run.command.as_str(), run.workdir.as_deref()),
             (patch, Some("src"))
         );
+
+        let read = json!({"type": "function_call", "call_id": "c6", "name": "read_files",
+                          "arguments": "{\"path\":\"src/main.rs\"}"});
+        let run = tool_run_from(&read).unwrap();
+        assert_eq!(
+            (run.kind, run.state, run.command.as_str()),
+            (ToolKind::Read, ToolState::Pending, "Read src/main.rs")
+        );
+        let bad_read = json!({"type": "function_call", "call_id": "c7", "name": "list_dir", "arguments": "{\"nope\":1}"});
+        assert_eq!(tool_run_from(&bad_read).unwrap().state, ToolState::Invalid);
 
         let message = json!({"type": "message", "role": "assistant", "content": []});
         assert!(tool_run_from(&message).is_none());

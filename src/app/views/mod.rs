@@ -1,5 +1,6 @@
 pub mod bypass_dialog;
 pub mod chat;
+pub mod chat_dialog;
 pub mod composer;
 pub mod header;
 pub mod login;

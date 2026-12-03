@@ -7,7 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 pub use self::store::ChatStore;
-use crate::conversation::{Conversation, Role, Status};
+use crate::conversation::{Conversation, Part, Role, Status, ToolKind};
 use crate::fs_util::random_hex;
 
 pub type ChatId = String;
@@ -24,6 +24,12 @@ pub struct Chat {
     /// Whether the model has been asked for a title (the first-message title is a stand-in).
     #[serde(default)]
     pub auto_titled: bool,
+    /// The user renamed the chat; the model's title no longer replaces it.
+    #[serde(default)]
+    pub user_titled: bool,
+    /// Shown above the other chats in the sidebar.
+    #[serde(default)]
+    pub pinned: bool,
     pub conversation: Conversation,
 }
 
@@ -44,6 +50,55 @@ impl Chat {
             .map(|m| m.text())
             .find(|text| !text.is_empty())?;
         Some((user.text(), reply))
+    }
+
+    /// Whether the title or any message contains `needle`, which must be lowercase.
+    pub fn matches(&self, needle: &str) -> bool {
+        if needle.is_empty() || self.title.to_lowercase().contains(needle) {
+            return true;
+        }
+        self.conversation.messages().iter().any(|message| {
+            message.parts.iter().any(|part| match part {
+                Part::Text(text) => text.to_lowercase().contains(needle),
+                _ => false,
+            })
+        })
+    }
+
+    /// The chat as Markdown: messages, plus the commands and patches the model ran.
+    pub fn to_markdown(&self) -> String {
+        let mut out = format!("# {}\n\n", self.title);
+        for message in self.conversation.messages() {
+            let who = match message.role {
+                Role::User => "You",
+                Role::Assistant => "Assistant",
+            };
+            out.push_str(&format!("**{who}**\n\n"));
+            for part in &message.parts {
+                match part {
+                    Part::Text(text) if !text.trim().is_empty() => {
+                        out.push_str(text.trim_end());
+                        out.push_str("\n\n");
+                    }
+                    Part::Tool(run) => {
+                        let block = match run.kind {
+                            ToolKind::Shell => format!("```sh\n$ {}\n```", run.command),
+                            ToolKind::Patch => format!("```diff\n{}\n```", run.command.trim_end()),
+                            ToolKind::Read => format!("> {}", run.command),
+                        };
+                        out.push_str(&block);
+                        out.push_str("\n\n");
+                    }
+                    Part::Search(search) if !search.detail.is_empty() => {
+                        out.push_str(&format!("> Searched the web: {}\n\n", search.detail));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        out.truncate(out.trim_end().len());
+        out.push('\n');
+        out
     }
 }
 
@@ -88,6 +143,8 @@ impl Chats {
                 created_at: now,
                 updated_at: now,
                 auto_titled: false,
+                user_titled: false,
+                pinned: false,
                 conversation: Conversation::default(),
             },
         );
@@ -100,6 +157,20 @@ impl Chats {
             let mut chat = self.chats.remove(index);
             chat.updated_at = now();
             self.chats.insert(0, chat);
+        }
+    }
+
+    /// Renames a chat by hand. Returns false if the name is blank or the chat is gone.
+    pub fn rename(&mut self, id: &str, title: &str) -> bool {
+        let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+        match self.get_mut(id) {
+            Some(chat) if !title.is_empty() => {
+                chat.title = title.chars().take(TITLE_MAX_CHARS * 2).collect();
+                chat.user_titled = true;
+                chat.auto_titled = true;
+                true
+            }
+            _ => false,
         }
     }
 
@@ -202,6 +273,41 @@ mod tests {
         assert_eq!(chat.first_exchange(), None);
         chat.conversation.finish_reply(Status::Done);
         assert_eq!(chat.first_exchange(), Some(("Hi".into(), "Hello".into())));
+    }
+
+    #[test]
+    fn renames_and_searches_chats() {
+        let (mut chats, _) = Chats::load(None);
+        let id = chats.create("Hello");
+        let chat = chats.get_mut(&id).unwrap();
+        chat.conversation
+            .push_user("How do I parse JSON in Rust?".into());
+        assert!(chats.get(&id).unwrap().matches("json"));
+        assert!(chats.get(&id).unwrap().matches("hello"));
+        assert!(!chats.get(&id).unwrap().matches("python"));
+
+        assert!(!chats.rename(&id, "   "));
+        assert!(chats.rename(&id, "  Serde\n notes "));
+        let chat = chats.get(&id).unwrap();
+        assert_eq!(chat.title, "Serde notes");
+        assert!(chat.user_titled && chat.auto_titled);
+    }
+
+    #[test]
+    fn exports_markdown() {
+        let (mut chats, _) = Chats::load(None);
+        let id = chats.create("Hi");
+        let chat = chats.get_mut(&id).unwrap();
+        chat.conversation.push_user("Hi".into());
+        chat.conversation.start_reply();
+        let reply = chat.conversation.streaming_reply().unwrap();
+        reply.push_reasoning("hidden");
+        reply.push_text("Hello!");
+        chat.conversation.finish_reply(Status::Done);
+        assert_eq!(
+            chats.get(&id).unwrap().to_markdown(),
+            "# Hi\n\n**You**\n\nHi\n\n**Assistant**\n\nHello!\n"
+        );
     }
 
     #[test]

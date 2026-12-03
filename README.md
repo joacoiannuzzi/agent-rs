@@ -3,7 +3,8 @@
 A desktop chat app for AI agents, written in Rust with [egui](https://github.com/emilk/egui).
 It signs in with your ChatGPT account (the same OAuth login the Codex CLI uses) and chats
 through the ChatGPT Codex backend. The model can run shell commands and edit files with
-patches (Codex's `apply_patch` format), which you approve one by one, and search the web.
+patches (Codex's `apply_patch` format), which you approve one by one, read files, list
+directories, search file contents, and search the web.
 
 ## Run
 
@@ -67,6 +68,8 @@ src/
     models.rs        model list parsing
   tools/
     shell.rs         exec_command: runs a command in your login shell
+    patch.rs         apply_patch: parses and applies Codex-format patches
+    files.rs         read_files, list_dir, grep_files: read-only, no approval
   app/
     mod.rs           AgentApp: state, events, actions
     agent.rs         agent loop: model rounds, tool approval, results
@@ -78,7 +81,9 @@ src/
 
 ## Shell tool
 
-The model has one tool, `exec_command`, shaped like the Codex CLI's tool of the same name.
+`exec_command` is shaped like the Codex CLI's tool of the same name. The model may call
+several tools in one round when the model supports it (most do); each command still waits
+for its own approval, and the next round starts once all of them have a result.
 Each command shows up in the chat with **Run** and **Deny** buttons; nothing runs until you
 click Run. The **Ask before commands** button in the header turns on bypass mode after a
 confirmation: commands then run as soon as the model asks, are marked *auto-approved*, and
@@ -88,6 +93,16 @@ the model picks another `workdir`, with no stdin and a 120-second timeout (the m
 for up to 10 minutes). The model sees up to 16 KB of output; longer output keeps its start
 and end. A turn stops after 50 rounds of tool calls. **Stop** ends the turn and kills any
 running command.
+
+## File tools
+
+`read_files` (numbered lines, one file or up to 20 at once, read in pieces with `offset`
+and `limit`), `list_dir` (up to
+4 levels) and `grep_files` (literal text, optional `*.rs`-style filter) only read, so they
+run without asking, even with approval on. They skip binary files, and the walking tools
+skip hidden directories, `.git`, `node_modules` and `target`. Relative paths start at the
+default working directory. Note that the model can read any file your user account can,
+and what it reads is sent to the model.
 
 ## Session
 
@@ -101,7 +116,10 @@ It is separate from `~/.codex/auth.json`, so signing in here doesn't sign the Co
 Each chat is saved as `<data dir>/agent-rs/chats/<id>.json`
 (`~/Library/Application Support/agent-rs/chats/` on macOS), readable only by you.
 After the first reply, the model names the chat (using the model's lightest reasoning
-effort). Right-click a chat in the sidebar to delete it. Chats stay on disk after signing out.
+effort). Right-click a chat in the sidebar, or click its `…` button or the title in the
+header, to pin, rename, copy it as Markdown or delete it (deleting asks first). Pinned chats
+stay at the top. The search box above the list (⌘K / Ctrl+K) filters chats by title and
+message text; Escape clears it. Chats stay on disk after signing out.
 
 ## Caveat
 

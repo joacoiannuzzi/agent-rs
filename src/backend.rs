@@ -12,6 +12,7 @@ use tokio::task::JoinHandle;
 use crate::auth::{Account, AuthStore};
 use crate::chats::ChatId;
 use crate::codex::{ApiError, ChatRequest, CodexClient, ModelInfo, StreamEvent, TitleRequest};
+use crate::tools::files::{FileCall, FileOutput};
 use crate::tools::patch::{self, PatchOutput};
 use crate::tools::shell::{ShellCall, ShellOutput};
 
@@ -38,6 +39,10 @@ pub enum BackendEvent {
     PatchFinished {
         call_id: String,
         output: PatchOutput,
+    },
+    FileToolFinished {
+        call_id: String,
+        output: FileOutput,
     },
     LoginUrl {
         id: TaskId,
@@ -204,6 +209,22 @@ impl Backend {
                     summary: format!("The patch could not be applied: {e}"),
                 });
             emit.send(BackendEvent::PatchFinished { call_id, output });
+        });
+        self.tools.retain(|task| !task.is_finished());
+        self.tools.push(handle);
+    }
+
+    /// Runs a read-only file tool; relative paths start at `dir`.
+    pub fn run_file_tool(&mut self, call_id: String, call: FileCall, dir: PathBuf) {
+        let emit = self.emitter.clone();
+        let handle = self.rt.spawn(async move {
+            let output = tokio::task::spawn_blocking(move || call.run(&dir))
+                .await
+                .unwrap_or_else(|e| FileOutput {
+                    ok: false,
+                    text: format!("The tool failed: {e}"),
+                });
+            emit.send(BackendEvent::FileToolFinished { call_id, output });
         });
         self.tools.retain(|task| !task.is_finished());
         self.tools.push(handle);

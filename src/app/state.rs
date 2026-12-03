@@ -25,6 +25,19 @@ impl ModelsState {
     }
 }
 
+/// A dialog about one chat.
+pub enum ChatDialog {
+    Rename { id: String, text: String },
+    Delete { id: String, title: String },
+}
+
+/// The sidebar's chat search.
+#[derive(Default)]
+pub struct Search {
+    pub query: String,
+    pub focus: bool,
+}
+
 #[derive(Default)]
 pub struct Composer {
     pub text: String,

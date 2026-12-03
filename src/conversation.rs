@@ -41,6 +41,8 @@ pub enum ToolKind {
     Shell,
     /// Applies the patch in `command`.
     Patch,
+    /// Reads files (`read_files`, `list_dir`, `grep_files`); runs without asking.
+    Read,
 }
 
 /// One tool call the model made, and what came of it.

@@ -6,7 +6,17 @@ pub enum Action {
     SignOut,
     NewChat,
     SelectChat(String),
+    /// Open the dialog that confirms deleting a chat.
+    AskDeleteChat(String),
     DeleteChat(String),
+    /// Open the dialog that renames a chat.
+    AskRenameChat(String),
+    RenameChat(String),
+    SetPinned(String, bool),
+    /// Close the rename or delete dialog.
+    CloseChatDialog,
+    /// Focus the chat search, opening the sidebar if needed.
+    FocusSearch,
     ToggleSidebar,
     Send(String),
     Stop,

@@ -237,8 +237,13 @@ fn tool_card(ui: &mut egui::Ui, key: Key<'_>, run: &ToolRun) -> Option<Action> {
             ui.set_width(ui.available_width());
 
             let is_patch = run.kind == ToolKind::Patch;
+            let is_read = run.kind == ToolKind::Read;
             ui.horizontal(|ui| {
-                let title = if is_patch { "Patch" } else { "Shell" };
+                let title = match run.kind {
+                    ToolKind::Shell => "Shell",
+                    ToolKind::Patch => "Patch",
+                    ToolKind::Read => "Files",
+                };
                 ui.label(RichText::new(title).small().strong().color(muted));
                 if let Some(dir) = &run.workdir {
                     ui.label(RichText::new(format!("in {dir}")).small().color(muted));
@@ -257,6 +262,12 @@ fn tool_card(ui: &mut egui::Ui, key: Key<'_>, run: &ToolRun) -> Option<Action> {
             });
             if is_patch {
                 patch_body(ui, key, run);
+            } else if is_read {
+                ui.add(
+                    egui::Label::new(RichText::new(&run.command).monospace())
+                        .selectable(true)
+                        .wrap(),
+                );
             } else {
                 ui.add(
                     egui::Label::new(RichText::new(format!("$ {}", run.command)).monospace())
@@ -340,6 +351,10 @@ fn state_badge(ui: &mut egui::Ui, run: &ToolRun) {
         ToolState::Running => ("Running".to_owned(), muted),
         ToolState::Finished if run.kind == ToolKind::Patch => match run.exit_code {
             Some(0) => ("Applied".to_owned(), SUCCESS),
+            _ => ("Failed".to_owned(), error),
+        },
+        ToolState::Finished if run.kind == ToolKind::Read => match run.exit_code {
+            Some(0) => ("Done".to_owned(), SUCCESS),
             _ => ("Failed".to_owned(), error),
         },
         ToolState::Finished => match run.exit_code {

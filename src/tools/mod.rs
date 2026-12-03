@@ -1,5 +1,6 @@
 //! Tools the model can call.
 
+pub mod files;
 pub mod patch;
 pub mod shell;
 
@@ -13,7 +14,10 @@ pub fn specs(freeform: bool) -> Vec<Value> {
     } else {
         patch::function_spec()
     };
-    vec![shell::spec(), apply_patch, web_search_spec()]
+    let mut specs = vec![shell::spec(), apply_patch];
+    specs.extend(files::specs());
+    specs.push(web_search_spec());
+    specs
 }
 
 /// The Responses API's built-in web search; the server runs it, not the app.
