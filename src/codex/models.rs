@@ -79,11 +79,20 @@ mod tests {
             {"slug": "a", "priority": 1},
         ]});
         let models = parse_models(&body);
-        assert_eq!(models.iter().map(|m| m.slug.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+        assert_eq!(
+            models.iter().map(|m| m.slug.as_str()).collect::<Vec<_>>(),
+            ["a", "b"]
+        );
         assert_eq!(models[0].display_name, "a");
         assert_eq!(models[1].efforts, ["low", "high"]);
-        assert_eq!(models[1].effort_or_default(Some("low")).as_deref(), Some("low"));
-        assert_eq!(models[1].effort_or_default(Some("max")).as_deref(), Some("high"));
+        assert_eq!(
+            models[1].effort_or_default(Some("low")).as_deref(),
+            Some("low")
+        );
+        assert_eq!(
+            models[1].effort_or_default(Some("max")).as_deref(),
+            Some("high")
+        );
         assert_eq!(models[0].effort_or_default(Some("low")), None);
     }
 }

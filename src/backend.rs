@@ -1,6 +1,7 @@
 //! Runs network work on a tokio runtime and reports back to the UI thread
 //! through a channel, waking egui on every event.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -11,16 +12,36 @@ use tokio::task::JoinHandle;
 use crate::auth::{Account, AuthStore};
 use crate::chats::ChatId;
 use crate::codex::{ApiError, ChatRequest, CodexClient, ModelInfo, StreamEvent, TitleRequest};
+use crate::tools::shell::{ShellCall, ShellOutput};
 
 pub type TaskId = u64;
 
 pub enum BackendEvent {
-    Stream { id: TaskId, event: StreamEvent },
-    StreamFailed { id: TaskId, error: String },
+    Stream {
+        id: TaskId,
+        event: StreamEvent,
+    },
+    StreamFailed {
+        id: TaskId,
+        error: String,
+    },
     Models(Result<Vec<ModelInfo>, String>),
-    Title { chat_id: ChatId, result: Result<String, String> },
-    LoginUrl { id: TaskId, url: String },
-    LoginFinished { id: TaskId, result: Result<Account, String> },
+    Title {
+        chat_id: ChatId,
+        result: Result<String, String>,
+    },
+    ToolFinished {
+        call_id: String,
+        output: ShellOutput,
+    },
+    LoginUrl {
+        id: TaskId,
+        url: String,
+    },
+    LoginFinished {
+        id: TaskId,
+        result: Result<Account, String>,
+    },
     /// The session is no longer valid.
     SignedOut(String),
 }
@@ -56,6 +77,8 @@ pub struct Backend {
     client: Arc<CodexClient>,
     next_id: TaskId,
     chat: Option<Task>,
+    /// Commands started for the current turn; aborting one kills its process.
+    tools: Vec<JoinHandle<()>>,
     login: Option<LoginTask>,
 }
 
@@ -80,6 +103,7 @@ impl Backend {
             client,
             next_id: 1,
             chat: None,
+            tools: Vec::new(),
             login: None,
         }
     }
@@ -108,12 +132,16 @@ impl Backend {
         let handle = self.rt.spawn(async move {
             let sink = emit.clone();
             let result = client
-                .stream_chat(request, move |event| sink.send(BackendEvent::Stream { id, event }))
+                .stream_chat(request, move |event| {
+                    sink.send(BackendEvent::Stream { id, event })
+                })
                 .await;
             match result {
                 Ok(()) => {}
                 Err(ApiError::SignedOut(reason)) => emit.send(BackendEvent::SignedOut(reason)),
-                Err(ApiError::Message(error)) => emit.send(BackendEvent::StreamFailed { id, error }),
+                Err(ApiError::Message(error)) => {
+                    emit.send(BackendEvent::StreamFailed { id, error })
+                }
             }
         });
         self.chat = Some(Task { id, handle });
@@ -123,13 +151,22 @@ impl Backend {
         self.chat.as_ref().is_some_and(|t| t.id == id)
     }
 
+    /// A reply is streaming (tool commands don't count).
+    pub fn is_chatting(&self) -> bool {
+        self.chat.is_some()
+    }
+
     /// Marks the current chat as finished (it ended on its own).
     pub fn finish_chat(&mut self) {
         self.chat = None;
     }
 
-    /// Cancels the current chat. Returns whether one was running.
+    /// Cancels the streaming reply and any running commands.
+    /// Returns whether a reply was streaming.
     pub fn stop_chat(&mut self) -> bool {
+        for task in self.tools.drain(..) {
+            task.abort();
+        }
         match self.chat.take() {
             Some(task) => {
                 task.handle.abort();
@@ -137,6 +174,18 @@ impl Backend {
             }
             None => false,
         }
+    }
+
+    // ---- tools ----
+
+    pub fn run_shell(&mut self, call_id: String, call: ShellCall, default_dir: PathBuf) {
+        let emit = self.emitter.clone();
+        let handle = self.rt.spawn(async move {
+            let output = call.run(&default_dir).await;
+            emit.send(BackendEvent::ToolFinished { call_id, output });
+        });
+        self.tools.retain(|task| !task.is_finished());
+        self.tools.push(handle);
     }
 
     // ---- models ----
@@ -179,12 +228,18 @@ impl Backend {
             let result = auth
                 .login(flag, move |url| {
                     let _ = webbrowser::open(url);
-                    url_emit.send(BackendEvent::LoginUrl { id, url: url.to_owned() });
+                    url_emit.send(BackendEvent::LoginUrl {
+                        id,
+                        url: url.to_owned(),
+                    });
                 })
                 .await;
             emit.send(BackendEvent::LoginFinished { id, result });
         });
-        self.login = Some(LoginTask { task: Task { id, handle }, cancel });
+        self.login = Some(LoginTask {
+            task: Task { id, handle },
+            cancel,
+        });
     }
 
     pub fn is_current_login(&self, id: TaskId) -> bool {

@@ -33,7 +33,10 @@ pub struct Pkce {
 pub fn generate_pkce() -> Pkce {
     let verifier = random_token(64);
     let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
-    Pkce { verifier, challenge }
+    Pkce {
+        verifier,
+        challenge,
+    }
 }
 
 pub fn random_token(bytes: usize) -> String {
@@ -84,7 +87,11 @@ impl CallbackServer {
     }
 
     /// Blocks until the browser delivers an authorization code, the user cancels, or it times out.
-    pub fn wait_for_code(&self, expected_state: &str, cancel: &AtomicBool) -> Result<String, String> {
+    pub fn wait_for_code(
+        &self,
+        expected_state: &str,
+        cancel: &AtomicBool,
+    ) -> Result<String, String> {
         let started = Instant::now();
         loop {
             if cancel.load(Ordering::Relaxed) {
@@ -115,7 +122,12 @@ fn handle_callback(mut stream: TcpStream, expected_state: &str) -> Option<Result
     let mut buf = [0u8; 8192];
     let n = stream.read(&mut buf).unwrap_or(0);
     let request = String::from_utf8_lossy(&buf[..n]);
-    let target = request.lines().next()?.split_whitespace().nth(1)?.to_owned();
+    let target = request
+        .lines()
+        .next()?
+        .split_whitespace()
+        .nth(1)?
+        .to_owned();
     let url = Url::parse(&format!("http://localhost{target}")).ok()?;
 
     if url.path() != CALLBACK_PATH {
@@ -141,7 +153,11 @@ fn handle_callback(mut stream: TcpStream, expected_state: &str) -> Option<Result
     };
 
     match &result {
-        Ok(_) => respond(&mut stream, "200 OK", "You're signed in. You can close this tab and go back to agent-rs."),
+        Ok(_) => respond(
+            &mut stream,
+            "200 OK",
+            "You're signed in. You can close this tab and go back to agent-rs.",
+        ),
         Err(msg) => respond(&mut stream, "400 Bad Request", msg),
     }
     Some(result)
@@ -165,10 +181,16 @@ fn respond(stream: &mut TcpStream, status: &str, message: &str) {
 }
 
 fn html_escape(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
-pub async fn exchange_code(http: &reqwest::Client, code: &str, pkce: &Pkce) -> Result<Tokens, String> {
+pub async fn exchange_code(
+    http: &reqwest::Client,
+    code: &str,
+    pkce: &Pkce,
+) -> Result<Tokens, String> {
     let redirect = redirect_uri();
     let resp = http
         .post(token_url())
@@ -186,7 +208,10 @@ pub async fn exchange_code(http: &reqwest::Client, code: &str, pkce: &Pkce) -> R
     if !status.is_success() {
         let body = resp.text().await.unwrap_or_default();
         let snippet: String = body.chars().take(200).collect();
-        return Err(format!("Sign-in failed (HTTP {}): {snippet}", status.as_u16()));
+        return Err(format!(
+            "Sign-in failed (HTTP {}): {snippet}",
+            status.as_u16()
+        ));
     }
     resp.json()
         .await
@@ -200,7 +225,10 @@ pub enum RefreshError {
     Failed(String),
 }
 
-pub async fn refresh(http: &reqwest::Client, refresh_token: &str) -> Result<RefreshedTokens, RefreshError> {
+pub async fn refresh(
+    http: &reqwest::Client,
+    refresh_token: &str,
+) -> Result<RefreshedTokens, RefreshError> {
     let resp = http
         .post(token_url())
         .json(&json!({

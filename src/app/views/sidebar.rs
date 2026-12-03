@@ -35,7 +35,11 @@ pub fn show(ui: &mut egui::Ui, props: SidebarProps<'_>) -> Option<Action> {
     ui.add_space(2.0);
 
     if let Some(notice) = props.notice {
-        ui.label(RichText::new(notice).small().color(ui.visuals().error_fg_color));
+        ui.label(
+            RichText::new(notice)
+                .small()
+                .color(ui.visuals().error_fg_color),
+        );
     }
 
     egui::ScrollArea::vertical()
@@ -59,7 +63,11 @@ pub fn show(ui: &mut egui::Ui, props: SidebarProps<'_>) -> Option<Action> {
             }
             if empty {
                 ui.add_space(6.0);
-                ui.label(RichText::new("Your chats will show up here.").small().color(muted));
+                ui.label(
+                    RichText::new("Your chats will show up here.")
+                        .small()
+                        .color(muted),
+                );
             }
         });
 
@@ -93,7 +101,11 @@ fn chat_row(ui: &mut egui::Ui, title: &str, selected: bool, streaming: bool) -> 
         left += 14.0;
     }
 
-    let text_color = if selected { visuals.strong_text_color() } else { visuals.text_color() };
+    let text_color = if selected {
+        visuals.strong_text_color()
+    } else {
+        visuals.text_color()
+    };
     let galley = WidgetText::from(title).into_galley(
         ui,
         Some(TextWrapMode::Truncate),
@@ -107,5 +119,9 @@ fn chat_row(ui: &mut egui::Ui, title: &str, selected: bool, streaming: bool) -> 
 }
 
 fn shortcut_label() -> &'static str {
-    if cfg!(target_os = "macos") { "⌘N" } else { "Ctrl+N" }
+    if cfg!(target_os = "macos") {
+        "⌘N"
+    } else {
+        "Ctrl+N"
+    }
 }

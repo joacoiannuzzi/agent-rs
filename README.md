@@ -2,7 +2,7 @@
 
 A desktop chat app for AI agents, written in Rust with [egui](https://github.com/emilk/egui).
 It signs in with your ChatGPT account (the same OAuth login the Codex CLI uses) and chats
-through the ChatGPT Codex backend. Tools and the agent loop come later.
+through the ChatGPT Codex backend. The model can run shell commands, which you approve one by one.
 
 ## Run
 
@@ -25,11 +25,22 @@ or build with the Command Line Tools instead:
 DEVELOPER_DIR=/Library/Developer/CommandLineTools cargo run --release
 ```
 
-## Tests
+## Checks
+
+`scripts/check.sh` runs everything a commit must pass: `cargo fmt --check`,
+`cargo clippy` with warnings as errors, and `cargo test`.
 
 ```bash
-cargo test
+scripts/check.sh
 ```
+
+A pre-commit hook runs the same script. Turn it on once per clone:
+
+```bash
+git config core.hooksPath .githooks
+```
+
+Skip it for a single commit with `git commit --no-verify`.
 
 ## Layout
 
@@ -49,16 +60,30 @@ src/
     mod.rs           saved chats: titles, ordering, create/delete
     store.rs         one JSON file per chat
   codex/
+    input.rs         conversation to Responses API input items
     client.rs        /responses streaming and /models against chatgpt.com/backend-api/codex
     sse.rs           server-sent events decoding
     models.rs        model list parsing
+  tools/
+    shell.rs         exec_command: runs a command in your login shell
   app/
     mod.rs           AgentApp: state, events, actions
+    agent.rs         agent loop: model rounds, tool approval, results
     action.rs        actions views emit
     state.rs         login, models, composer state
     theme.rs         colors, fonts, spacing
     views/           login, header, sidebar, chat, composer
 ```
+
+## Shell tool
+
+The model has one tool, `exec_command`, shaped like the Codex CLI's tool of the same name.
+Each command shows up in the chat with **Run** and **Deny** buttons; nothing runs until you
+click Run. Commands run in your login shell (`$SHELL -lc`), from your home directory unless
+the model picks another `workdir`, with no stdin and a 120-second timeout (the model may ask
+for up to 10 minutes). The model sees up to 16 KB of output; longer output keeps its start
+and end. A turn stops after 50 rounds of tool calls. **Stop** ends the turn and kills any
+running command.
 
 ## Session
 

@@ -10,6 +10,8 @@ pub enum Action {
     ToggleSidebar,
     Send(String),
     Stop,
+    ApproveTool(String),
+    DenyTool(String),
     /// Put text in the composer without sending it.
     Prefill(String),
     SelectModel(String),

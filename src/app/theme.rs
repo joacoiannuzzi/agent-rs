@@ -86,12 +86,20 @@ const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
 }
 
 pub fn user_bubble(v: &Visuals) -> Color32 {
-    if v.dark_mode { rgb(50, 48, 45) } else { rgb(238, 235, 225) }
+    if v.dark_mode {
+        rgb(50, 48, 45)
+    } else {
+        rgb(238, 235, 225)
+    }
 }
 
 /// Background of raised surfaces like the composer.
 pub fn surface(v: &Visuals) -> Color32 {
-    if v.dark_mode { rgb(40, 39, 36) } else { rgb(255, 255, 255) }
+    if v.dark_mode {
+        rgb(40, 39, 36)
+    } else {
+        rgb(255, 255, 255)
+    }
 }
 
 pub fn border(v: &Visuals) -> Stroke {
@@ -104,9 +112,13 @@ pub fn muted(v: &Visuals) -> Color32 {
 
 /// Filled accent button, for the primary action on a screen.
 pub fn primary_button(text: &str) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(text.to_owned()).color(Color32::WHITE).strong())
-        .fill(ACCENT)
-        .corner_radius(CornerRadius::same(10))
+    egui::Button::new(
+        RichText::new(text.to_owned())
+            .color(Color32::WHITE)
+            .strong(),
+    )
+    .fill(ACCENT)
+    .corner_radius(CornerRadius::same(10))
 }
 
 /// Uses the platform UI font when one is found; otherwise egui's default stays.

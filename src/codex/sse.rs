@@ -7,6 +7,8 @@ use serde_json::Value;
 pub enum StreamEvent {
     Text(String),
     Reasoning(String),
+    /// A finished output item (message, reasoning, tool call), kept to replay as context.
+    Item(Value),
     /// The reply finished normally.
     Completed,
     /// The reply stopped early; carries the server's reason (e.g. `max_output_tokens`).
@@ -73,6 +75,11 @@ pub fn parse_payload(data: &str) -> Result<Option<StreamEvent>, String> {
         "response.reasoning_summary_part.added" if v["summary_index"].as_u64().unwrap_or(0) > 0 => {
             Some(StreamEvent::Reasoning("\n\n".into()))
         }
+        "response.output_item.done" => v
+            .get("item")
+            .filter(|i| i.is_object())
+            .cloned()
+            .map(StreamEvent::Item),
         "response.completed" => Some(StreamEvent::Completed),
         "response.incomplete" => Some(StreamEvent::Incomplete(
             v["response"]["incomplete_details"]["reason"]
@@ -81,8 +88,9 @@ pub fn parse_payload(data: &str) -> Result<Option<StreamEvent>, String> {
                 .replace('_', " "),
         )),
         "response.failed" => {
-            return Err(message(&v["response"]["error"])
-                .unwrap_or_else(|| "The response failed.".into()));
+            return Err(
+                message(&v["response"]["error"]).unwrap_or_else(|| "The response failed.".into())
+            );
         }
         "error" => {
             return Err(message(&v)
@@ -105,7 +113,10 @@ mod tests {
     #[test]
     fn decodes_events_split_across_chunks() {
         let mut d = SseDecoder::default();
-        assert!(d.push(b"event: response.output_text.delta\ndata: {\"a\"").is_empty());
+        assert!(
+            d.push(b"event: response.output_text.delta\ndata: {\"a\"")
+                .is_empty()
+        );
         let out = d.push(b":1}\r\n\r\ndata: {\"b\":2}\n\n");
         assert_eq!(out, vec!["{\"a\":1}", "{\"b\":2}"]);
     }
@@ -128,18 +139,28 @@ mod tests {
             p(r#"{"type":"response.reasoning_summary_text.delta","delta":"hmm"}"#),
             Some(StreamEvent::Reasoning("hmm".into()))
         );
-        assert_eq!(p(r#"{"type":"response.output_text.delta","delta":""}"#), None);
-        assert_eq!(p(r#"{"type":"response.created"}"#), None);
-        assert_eq!(p(r#"{"type":"response.completed","response":{}}"#), Some(StreamEvent::Completed));
         assert_eq!(
-            p(r#"{"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"}}}"#),
+            p(r#"{"type":"response.output_text.delta","delta":""}"#),
+            None
+        );
+        assert_eq!(p(r#"{"type":"response.created"}"#), None);
+        assert_eq!(
+            p(r#"{"type":"response.completed","response":{}}"#),
+            Some(StreamEvent::Completed)
+        );
+        assert_eq!(
+            p(
+                r#"{"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"}}}"#
+            ),
             Some(StreamEvent::Incomplete("max output tokens".into()))
         );
     }
 
     #[test]
     fn surfaces_failures() {
-        let err = parse_payload(r#"{"type":"response.failed","response":{"error":{"message":"Rate limited"}}}"#);
+        let err = parse_payload(
+            r#"{"type":"response.failed","response":{"error":{"message":"Rate limited"}}}"#,
+        );
         assert_eq!(err, Err("Rate limited".into()));
         let err = parse_payload(r#"{"type":"error","message":"bad request"}"#);
         assert_eq!(err, Err("bad request".into()));

@@ -11,7 +11,11 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { model: String::new(), effort: None, sidebar_open: true }
+        Self {
+            model: String::new(),
+            effort: None,
+            sidebar_open: true,
+        }
     }
 }
 

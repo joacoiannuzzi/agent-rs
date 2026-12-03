@@ -20,7 +20,8 @@ pub fn show(ui: &mut egui::Ui, state: &LoginState) -> Option<Action> {
 
         match state {
             LoginState::Idle { error } => {
-                let button = theme::primary_button("Sign in with ChatGPT").min_size(vec2(260.0, 44.0));
+                let button =
+                    theme::primary_button("Sign in with ChatGPT").min_size(vec2(260.0, 44.0));
                 if ui.add(button).clicked() {
                     action = Some(Action::SignIn);
                 }
@@ -55,9 +56,11 @@ pub fn show(ui: &mut egui::Ui, state: &LoginState) -> Option<Action> {
 
         ui.add_space(40.0);
         ui.label(
-            RichText::new("Signs in through OpenAI's Codex login. Your session stays on this computer.")
-                .small()
-                .color(theme::muted(ui.visuals())),
+            RichText::new(
+                "Signs in through OpenAI's Codex login. Your session stays on this computer.",
+            )
+            .small()
+            .color(theme::muted(ui.visuals())),
         );
     });
     action

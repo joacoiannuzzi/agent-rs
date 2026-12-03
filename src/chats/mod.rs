@@ -35,13 +35,15 @@ pub struct Chats {
 
 impl Chat {
     /// The first user message and the first finished reply, once both exist.
-    pub fn first_exchange(&self) -> Option<(&str, &str)> {
+    pub fn first_exchange(&self) -> Option<(String, String)> {
         let messages = self.conversation.messages();
         let user = messages.iter().find(|m| m.role == Role::User)?;
         let reply = messages
             .iter()
-            .find(|m| m.role == Role::Assistant && m.status == Status::Done && !m.text.is_empty())?;
-        Some((&user.text, &reply.text))
+            .filter(|m| m.role == Role::Assistant && m.status == Status::Done)
+            .map(|m| m.text())
+            .find(|text| !text.is_empty())?;
+        Some((user.text(), reply))
     }
 }
 
@@ -50,13 +52,15 @@ impl Chats {
     pub fn load(store: Option<ChatStore>) -> (Self, Vec<String>) {
         let (mut chats, errors) = match &store {
             Some(store) => store.load_all(),
-            None => (Vec::new(), vec!["Could not find a data directory; chats won't be saved.".into()]),
+            None => (
+                Vec::new(),
+                vec!["Could not find a data directory; chats won't be saved.".into()],
+            ),
         };
         for chat in &mut chats {
-            // A reply that was streaming when the app quit never finished.
-            chat.conversation.finish_reply(Status::Stopped);
+            chat.conversation.restore();
         }
-        chats.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        chats.sort_by_key(|chat| std::cmp::Reverse(chat.updated_at));
         (Self { chats, store }, errors)
     }
 
@@ -123,7 +127,11 @@ fn now() -> u64 {
 
 /// First line of the message, shortened to fit the sidebar.
 fn title_from(message: &str) -> String {
-    let line = message.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("New chat");
+    let line = message
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("New chat");
     if line.chars().count() <= TITLE_MAX_CHARS {
         return line.to_owned();
     }
@@ -160,14 +168,17 @@ mod tests {
         let chat = chats.get_mut(&id).unwrap();
         chat.conversation.push_user("First question".into());
         chat.conversation.start_reply();
-        chat.conversation.streaming_reply().unwrap().text.push_str("partial");
+        chat.conversation
+            .streaming_reply()
+            .unwrap()
+            .push_text("partial");
         chats.save(&id).unwrap();
 
         let (reloaded, errors) = Chats::load(Some(ChatStore::at(dir.clone())));
         assert!(errors.is_empty());
         let chat = reloaded.get(&id).unwrap();
         assert_eq!(chat.title, "First question");
-        assert_eq!(chat.conversation.messages()[1].text, "partial");
+        assert_eq!(chat.conversation.messages()[1].text(), "partial");
         // The interrupted reply is no longer marked as streaming.
         assert_eq!(chat.conversation.messages()[1].status, Status::Stopped);
 
@@ -184,10 +195,13 @@ mod tests {
         let chat = chats.get_mut(&id).unwrap();
         chat.conversation.push_user("Hi".into());
         chat.conversation.start_reply();
-        chat.conversation.streaming_reply().unwrap().text.push_str("Hello");
+        chat.conversation
+            .streaming_reply()
+            .unwrap()
+            .push_text("Hello");
         assert_eq!(chat.first_exchange(), None);
         chat.conversation.finish_reply(Status::Done);
-        assert_eq!(chat.first_exchange(), Some(("Hi", "Hello")));
+        assert_eq!(chat.first_exchange(), Some(("Hi".into(), "Hello".into())));
     }
 
     #[test]

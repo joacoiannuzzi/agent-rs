@@ -8,6 +8,7 @@ mod codex;
 mod conversation;
 mod fs_util;
 mod settings;
+mod tools;
 
 use eframe::egui;
 

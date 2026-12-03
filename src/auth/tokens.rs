@@ -45,7 +45,8 @@ impl Account {
 
 impl Tokens {
     pub fn account(&self) -> Result<Account, String> {
-        let claims = jwt_claims(&self.id_token).ok_or("The sign-in returned an unreadable id token.")?;
+        let claims =
+            jwt_claims(&self.id_token).ok_or("The sign-in returned an unreadable id token.")?;
         let auth = &claims["https://api.openai.com/auth"];
         let account_id = auth["chatgpt_account_id"]
             .as_str()
@@ -97,7 +98,11 @@ pub(crate) mod test_support {
 
     pub fn fake_jwt(claims: Value) -> String {
         let enc = |v: &Value| URL_SAFE_NO_PAD.encode(serde_json::to_vec(v).unwrap());
-        format!("{}.{}.sig", enc(&serde_json::json!({"alg": "none"})), enc(&claims))
+        format!(
+            "{}.{}.sig",
+            enc(&serde_json::json!({"alg": "none"})),
+            enc(&claims)
+        )
     }
 
     pub fn fake_tokens(account_id: &str, exp: u64) -> Tokens {

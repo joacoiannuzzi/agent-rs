@@ -1,9 +1,13 @@
 use crate::codex::ModelInfo;
 
 pub enum LoginState {
-    Idle { error: Option<String> },
+    Idle {
+        error: Option<String>,
+    },
     /// Waiting for the browser; `url` arrives once the callback server is up.
-    Waiting { url: Option<String> },
+    Waiting {
+        url: Option<String>,
+    },
 }
 
 pub enum ModelsState {

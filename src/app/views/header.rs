@@ -69,7 +69,8 @@ fn model_picker(ui: &mut egui::Ui, props: &HeaderProps<'_>, action: &mut Option<
                 .show_ui(ui, |ui| {
                     for model in models {
                         let selected = model.slug == props.settings.model;
-                        if ui.selectable_label(selected, &model.display_name).clicked() && !selected {
+                        if ui.selectable_label(selected, &model.display_name).clicked() && !selected
+                        {
                             *action = Some(Action::SelectModel(model.slug.clone()));
                         }
                     }
@@ -83,7 +84,10 @@ fn model_picker(ui: &mut egui::Ui, props: &HeaderProps<'_>, action: &mut Option<
                     .selected_text(format!("Reasoning: {}", title_case(effort)))
                     .show_ui(ui, |ui| {
                         for level in &model.efforts {
-                            if ui.selectable_label(level == effort, title_case(level)).clicked() {
+                            if ui
+                                .selectable_label(level == effort, title_case(level))
+                                .clicked()
+                            {
                                 *action = Some(Action::SelectEffort(level.to_string()));
                             }
                         }
@@ -94,7 +98,9 @@ fn model_picker(ui: &mut egui::Ui, props: &HeaderProps<'_>, action: &mut Option<
 }
 
 fn account_menu(ui: &mut egui::Ui, account: &Account, action: &mut Option<Action>) {
-    let badge = RichText::new(account.initial()).strong().color(egui::Color32::WHITE);
+    let badge = RichText::new(account.initial())
+        .strong()
+        .color(egui::Color32::WHITE);
     let button = egui::Button::new(badge)
         .fill(theme::ACCENT)
         .corner_radius(egui::CornerRadius::same(15))

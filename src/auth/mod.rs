@@ -133,7 +133,11 @@ impl AuthStore {
     }
 
     fn save(&self, tokens: &Tokens) -> Result<(), String> {
-        if self.persist { storage::save(tokens) } else { Ok(()) }
+        if self.persist {
+            storage::save(tokens)
+        } else {
+            Ok(())
+        }
     }
 
     fn forget(&self) {

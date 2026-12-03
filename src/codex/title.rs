@@ -51,9 +51,18 @@ mod tests {
 
     #[test]
     fn cleans_model_titles() {
-        assert_eq!(clean_title("\"Rust async basics\"").as_deref(), Some("Rust async basics"));
-        assert_eq!(clean_title("Title: Trip to Rome.\n").as_deref(), Some("Trip to Rome"));
-        assert_eq!(clean_title("## **Recetas de pasta**").as_deref(), Some("Recetas de pasta"));
+        assert_eq!(
+            clean_title("\"Rust async basics\"").as_deref(),
+            Some("Rust async basics")
+        );
+        assert_eq!(
+            clean_title("Title: Trip to Rome.\n").as_deref(),
+            Some("Trip to Rome")
+        );
+        assert_eq!(
+            clean_title("## **Recetas de pasta**").as_deref(),
+            Some("Recetas de pasta")
+        );
         assert_eq!(clean_title("  \n \"\" "), None);
         let long = clean_title(&"word ".repeat(30)).unwrap();
         assert!(long.chars().count() <= TITLE_MAX_CHARS && long.ends_with('…'));

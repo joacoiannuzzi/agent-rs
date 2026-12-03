@@ -2,20 +2,26 @@ use futures_util::StreamExt;
 use reqwest::{RequestBuilder, Response, StatusCode};
 use serde_json::{Value, json};
 
+use super::input::message_item;
 use super::models::{ModelInfo, parse_models};
 use super::sse::{self, SseDecoder, StreamEvent};
 use super::title::{TITLE_CONTEXT_CHARS, TITLE_PROMPT, TitleRequest, clean_title, clip};
 use crate::auth::{AuthError, AuthStore, Credentials, ORIGINATOR};
-use crate::conversation::Role;
 use crate::fs_util::random_hex;
 
 const BASE_URL: &str = "https://chatgpt.com/backend-api/codex";
 /// The backend tailors the model list to the client version it is told.
 const CLIENT_VERSION: &str = "0.164.0";
 
-const SYSTEM_PROMPT: &str = "You are agent-rs, a helpful assistant in a desktop chat app. \
-Reply in the language the user writes in. Use Markdown when it helps: headings and lists for \
-structure, fenced code blocks for code. Be concise unless the user asks for detail.";
+const SYSTEM_PROMPT: &str = "You are agent-rs, a helpful assistant in a desktop app on the \
+user's computer. Reply in the language the user writes in. Use Markdown when it helps: headings \
+and lists for structure, fenced code blocks for code. Be concise unless the user asks for detail.
+
+You can run shell commands on this computer with the exec_command tool. The user sees each \
+command and approves it before it runs, so use it when it helps: to inspect files, run programs, \
+or answer questions about this machine. Prefer read-only commands, keep each command focused, and \
+say briefly what you are about to do. Do not run destructive commands (deleting or overwriting \
+files, changing system settings) unless the user asked for that.";
 
 #[derive(Debug)]
 pub enum ApiError {
@@ -36,7 +42,11 @@ impl From<AuthError> for ApiError {
 pub struct ChatRequest {
     pub model: String,
     pub effort: Option<String>,
-    pub history: Vec<(Role, String)>,
+    /// Conversation so far, as Responses API items.
+    pub input: Vec<Value>,
+    pub tools: Vec<Value>,
+    /// Facts about the user's machine, appended to the system prompt.
+    pub environment: String,
 }
 
 pub struct CodexClient {
@@ -62,7 +72,9 @@ impl CodexClient {
 
     pub async fn list_models(&self) -> Result<Vec<ModelInfo>, ApiError> {
         let url = format!("{}/models?client_version={CLIENT_VERSION}", self.base_url);
-        let resp = self.send(|creds| self.authorize(self.http.get(&url), creds)).await?;
+        let resp = self
+            .send(|creds| self.authorize(self.http.get(&url), creds))
+            .await?;
         let body: Value = resp
             .json()
             .await
@@ -76,11 +88,13 @@ impl CodexClient {
         request: ChatRequest,
         on_event: impl FnMut(StreamEvent),
     ) -> Result<(), ApiError> {
+        let developer_prompt = format!("{SYSTEM_PROMPT}\n\n{}", request.environment);
         let body = self.request_body(
-            SYSTEM_PROMPT,
+            &developer_prompt,
             &request.model,
             request.effort.as_deref(),
-            &request.history,
+            request.input,
+            &request.tools,
             true,
         );
         self.stream(&body, on_event).await
@@ -88,15 +102,16 @@ impl CodexClient {
 
     /// Asks the model for a short title for a chat that starts with this exchange.
     pub async fn generate_title(&self, request: TitleRequest) -> Result<String, ApiError> {
-        let history = [
-            (Role::User, clip(&request.user_message, TITLE_CONTEXT_CHARS)),
-            (Role::Assistant, clip(&request.reply, TITLE_CONTEXT_CHARS)),
+        let input = vec![
+            message_item("user", &clip(&request.user_message, TITLE_CONTEXT_CHARS)),
+            message_item("assistant", &clip(&request.reply, TITLE_CONTEXT_CHARS)),
         ];
         let body = self.request_body(
             TITLE_PROMPT,
             &request.model,
             request.effort.as_deref(),
-            &history,
+            input,
+            &[],
             false,
         );
         let mut text = String::new();
@@ -106,11 +121,16 @@ impl CodexClient {
             }
         })
         .await?;
-        clean_title(&text).ok_or_else(|| ApiError::Message("The model returned an empty title.".into()))
+        clean_title(&text)
+            .ok_or_else(|| ApiError::Message("The model returned an empty title.".into()))
     }
 
     /// Posts a Responses request and feeds its events to `on_event` until a terminal one.
-    async fn stream(&self, body: &Value, mut on_event: impl FnMut(StreamEvent)) -> Result<(), ApiError> {
+    async fn stream(
+        &self,
+        body: &Value,
+        mut on_event: impl FnMut(StreamEvent),
+    ) -> Result<(), ApiError> {
         let url = format!("{}/responses", self.base_url);
         let resp = self
             .send(|creds| {
@@ -151,19 +171,19 @@ impl CodexClient {
         ))
     }
 
+    /// `chat` requests ask for reasoning summaries and the encrypted reasoning
+    /// that tool rounds replay; side requests like titles skip both.
     fn request_body(
         &self,
         developer_prompt: &str,
         model: &str,
         effort: Option<&str>,
-        history: &[(Role, String)],
-        reasoning_summary: bool,
+        conversation: Vec<Value>,
+        tools: &[Value],
+        chat: bool,
     ) -> Value {
         let mut input = vec![message_item("developer", developer_prompt)];
-        input.extend(history.iter().map(|(role, text)| match role {
-            Role::User => message_item("user", text),
-            Role::Assistant => message_item("assistant", text),
-        }));
+        input.extend(conversation);
 
         let mut body = json!({
             "model": model,
@@ -172,15 +192,17 @@ impl CodexClient {
             "tool_choice": "auto",
             "parallel_tool_calls": false,
             "store": false,
+            "tools": tools,
             "include": [],
             "prompt_cache_key": self.session_id,
         });
         if let Some(effort) = effort {
-            body["reasoning"] = if reasoning_summary {
-                json!({ "effort": effort, "summary": "auto" })
+            if chat {
+                body["reasoning"] = json!({ "effort": effort, "summary": "auto" });
+                body["include"] = json!(["reasoning.encrypted_content"]);
             } else {
-                json!({ "effort": effort })
-            };
+                body["reasoning"] = json!({ "effort": effort });
+            }
         }
         body
     }
@@ -193,7 +215,10 @@ impl CodexClient {
     }
 
     /// Sends a request, refreshing the session and retrying once on 401.
-    async fn send(&self, build: impl Fn(&Credentials) -> RequestBuilder) -> Result<Response, ApiError> {
+    async fn send(
+        &self,
+        build: impl Fn(&Credentials) -> RequestBuilder,
+    ) -> Result<Response, ApiError> {
         let mut creds = self.auth.credentials(false).await?;
         let mut retried = false;
         loop {
@@ -226,15 +251,6 @@ fn new_session_id() -> String {
     random_hex(16)
 }
 
-fn message_item(role: &str, text: &str) -> Value {
-    let kind = if role == "assistant" { "output_text" } else { "input_text" };
-    json!({
-        "type": "message",
-        "role": role,
-        "content": [{ "type": kind, "text": text }],
-    })
-}
-
 fn describe_http_error(status: StatusCode, body: &str) -> String {
     let detail = serde_json::from_str::<Value>(body).ok().and_then(|v| {
         sse::message(&v["error"])
@@ -245,7 +261,10 @@ fn describe_http_error(status: StatusCode, body: &str) -> String {
     let detail = detail.unwrap_or_else(|| {
         let text = body.trim();
         if text.is_empty() {
-            status.canonical_reason().unwrap_or("Request failed").to_owned()
+            status
+                .canonical_reason()
+                .unwrap_or("Request failed")
+                .to_owned()
         } else {
             text.chars().take(300).collect()
         }
@@ -284,7 +303,11 @@ mod tests {
                 if let Some(split) = text.find("\r\n\r\n") {
                     let len = text
                         .lines()
-                        .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap()))
+                        .find_map(|l| {
+                            l.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .map(|v| v.trim().parse::<usize>().unwrap())
+                        })
                         .unwrap_or(0);
                     if request.len() >= split + 4 + len {
                         break;
@@ -295,7 +318,9 @@ mod tests {
                 }
             }
             let _ = tx.send(String::from_utf8_lossy(&request).to_string());
-            let head = format!("HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nConnection: close\r\n\r\n");
+            let head = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nConnection: close\r\n\r\n"
+            );
             sock.write_all(head.as_bytes()).await.unwrap();
             for p in pieces {
                 sock.write_all(p.as_bytes()).await.unwrap();
@@ -332,7 +357,9 @@ mod tests {
                 ChatRequest {
                     model: "gpt-test".into(),
                     effort: Some("low".into()),
-                    history: vec![(Role::User, "hi".into())],
+                    input: vec![message_item("user", "hi")],
+                    tools: crate::tools::specs(),
+                    environment: "Environment: test".into(),
                 },
                 move |e| sink.lock().unwrap().push(e),
             )
@@ -361,6 +388,14 @@ mod tests {
         assert_eq!(body["reasoning"]["effort"], "low");
         assert_eq!(body["input"][0]["role"], "developer");
         assert_eq!(body["input"][1]["content"][0]["text"], "hi");
+        assert!(
+            body["input"][0]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .ends_with("Environment: test")
+        );
+        assert_eq!(body["tools"][0]["name"], "exec_command");
+        assert_eq!(body["include"], json!(["reasoning.encrypted_content"]));
     }
 
     #[tokio::test]
@@ -373,7 +408,13 @@ mod tests {
         .await;
         let err = client(&base)
             .stream_chat(
-                ChatRequest { model: "m".into(), effort: None, history: vec![] },
+                ChatRequest {
+                    model: "m".into(),
+                    effort: None,
+                    input: vec![],
+                    tools: vec![],
+                    environment: String::new(),
+                },
                 |_| {},
             )
             .await
@@ -394,7 +435,12 @@ mod tests {
         .await;
         let models = client(&base).list_models().await.unwrap();
         assert_eq!(models[0].display_name, "GPT X");
-        assert!(request.await.unwrap().starts_with("GET /models?client_version="));
+        assert!(
+            request
+                .await
+                .unwrap()
+                .starts_with("GET /models?client_version=")
+        );
     }
 
     #[tokio::test]

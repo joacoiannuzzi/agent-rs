@@ -1,6 +1,7 @@
 //! The chat transcript, independent of how it is drawn.
 
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Role {
@@ -11,6 +12,7 @@ pub enum Role {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Status {
     Done,
+    /// The turn is in progress: streaming, or waiting on a tool.
     Streaming,
     Stopped,
     /// Ended early; carries the reason.
@@ -18,12 +20,181 @@ pub enum Status {
     Failed(String),
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum ToolState {
+    /// Waiting for the user to approve it.
+    Pending,
+    Running,
+    Finished,
+    Denied,
+    /// Never ran because the turn ended first.
+    Cancelled,
+    /// The call itself was malformed.
+    Invalid,
+}
+
+/// One tool call the model made, and what came of it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ToolRun {
+    pub call_id: String,
+    /// The tool's name, as the model called it.
+    pub name: String,
+    /// The model's raw JSON arguments.
+    pub arguments: String,
+    /// The command line to show.
+    pub command: String,
+    pub workdir: Option<String>,
+    pub state: ToolState,
+    /// Output shown in the chat.
+    #[serde(default)]
+    pub output: String,
+    #[serde(default)]
+    pub exit_code: Option<i32>,
+    /// What the model is told about the result, once there is one.
+    #[serde(default)]
+    pub result: Option<String>,
+}
+
+impl ToolRun {
+    pub fn is_open(&self) -> bool {
+        matches!(self.state, ToolState::Pending | ToolState::Running)
+    }
+}
+
+/// A piece of a message, in the order it arrived.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Part {
+    Reasoning(String),
+    Text(String),
+    Tool(ToolRun),
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct Message {
     pub role: Role,
-    pub text: String,
-    pub reasoning: String,
+    #[serde(default)]
+    pub parts: Vec<Part>,
+    /// Responses API items to send back as context (assistant turns only).
+    #[serde(default)]
+    pub items: Vec<Value>,
     pub status: Status,
+    // Chats saved before messages had parts.
+    #[serde(default, skip_serializing, rename = "text")]
+    legacy_text: String,
+    #[serde(default, skip_serializing, rename = "reasoning")]
+    legacy_reasoning: String,
+}
+
+impl Message {
+    fn new(role: Role, parts: Vec<Part>, status: Status) -> Self {
+        Self {
+            role,
+            parts,
+            items: Vec::new(),
+            status,
+            legacy_text: String::new(),
+            legacy_reasoning: String::new(),
+        }
+    }
+
+    /// All text parts, joined.
+    pub fn text(&self) -> String {
+        let texts: Vec<&str> = self
+            .parts
+            .iter()
+            .filter_map(|p| match p {
+                Part::Text(t) if !t.is_empty() => Some(t.as_str()),
+                _ => None,
+            })
+            .collect();
+        texts.join("\n\n")
+    }
+
+    pub fn push_text(&mut self, delta: &str) {
+        match self.parts.last_mut() {
+            Some(Part::Text(text)) => text.push_str(delta),
+            _ => self.parts.push(Part::Text(delta.to_owned())),
+        }
+    }
+
+    pub fn push_reasoning(&mut self, delta: &str) {
+        match self.parts.last_mut() {
+            Some(Part::Reasoning(text)) => text.push_str(delta),
+            _ => self.parts.push(Part::Reasoning(delta.to_owned())),
+        }
+    }
+
+    pub fn tools(&self) -> impl Iterator<Item = &ToolRun> {
+        self.parts.iter().filter_map(|p| match p {
+            Part::Tool(run) => Some(run),
+            _ => None,
+        })
+    }
+
+    pub fn tool_mut(&mut self, call_id: &str) -> Option<&mut ToolRun> {
+        self.parts.iter_mut().find_map(|p| match p {
+            Part::Tool(run) if run.call_id == call_id => Some(run),
+            _ => None,
+        })
+    }
+
+    /// A tool call is waiting for approval or still running.
+    pub fn has_open_tools(&self) -> bool {
+        self.tools().any(ToolRun::is_open)
+    }
+
+    /// Adds a `function_call_output` item for every tool that has a result the
+    /// model hasn't been given yet. Returns how many were added.
+    pub fn answer_tools(&mut self) -> usize {
+        let answered: Vec<String> = self
+            .items
+            .iter()
+            .filter(|item| item["type"] == "function_call_output")
+            .filter_map(|item| item["call_id"].as_str().map(str::to_owned))
+            .collect();
+        let outputs: Vec<Value> = self
+            .tools()
+            .filter(|run| !answered.contains(&run.call_id))
+            .filter_map(|run| {
+                let result = run.result.as_ref()?;
+                Some(json!({
+                    "type": "function_call_output",
+                    "call_id": run.call_id,
+                    "output": result,
+                }))
+            })
+            .collect();
+        let added = outputs.len();
+        self.items.extend(outputs);
+        added
+    }
+
+    /// Ends tool calls that can no longer run, so the context stays valid.
+    fn close_open_tools(&mut self, reason: &str) {
+        for part in &mut self.parts {
+            if let Part::Tool(run) = part
+                && (run.is_open() || run.result.is_none())
+            {
+                run.state = ToolState::Cancelled;
+                run.result = Some(reason.to_owned());
+            }
+        }
+        self.answer_tools();
+    }
+
+    fn upgrade_legacy(&mut self) {
+        if !self.parts.is_empty() {
+            return;
+        }
+        let reasoning = std::mem::take(&mut self.legacy_reasoning);
+        let text = std::mem::take(&mut self.legacy_text);
+        if !reasoning.is_empty() {
+            self.parts.push(Part::Reasoning(reasoning));
+        }
+        if !text.is_empty() {
+            self.parts.push(Part::Text(text));
+        }
+    }
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -41,44 +212,45 @@ impl Conversation {
     }
 
     pub fn push_user(&mut self, text: String) {
-        self.messages.push(Message {
-            role: Role::User,
-            text,
-            reasoning: String::new(),
-            status: Status::Done,
-        });
+        self.messages.push(Message::new(
+            Role::User,
+            vec![Part::Text(text)],
+            Status::Done,
+        ));
     }
 
     pub fn start_reply(&mut self) {
-        self.messages.push(Message {
-            role: Role::Assistant,
-            text: String::new(),
-            reasoning: String::new(),
-            status: Status::Streaming,
-        });
+        self.messages
+            .push(Message::new(Role::Assistant, Vec::new(), Status::Streaming));
     }
 
-    /// The reply currently being streamed, if any.
+    /// The reply currently in progress, if any.
     pub fn streaming_reply(&mut self) -> Option<&mut Message> {
         self.messages
             .last_mut()
             .filter(|m| m.role == Role::Assistant && m.status == Status::Streaming)
     }
 
-    /// Ends the streaming reply (if any) with `status`.
+    /// Ends the reply in progress (if any) with `status`.
     pub fn finish_reply(&mut self, status: Status) {
-        if let Some(reply) = self.streaming_reply() {
-            reply.status = status;
-        }
+        let Some(reply) = self.streaming_reply() else {
+            return;
+        };
+        let reason = match status {
+            Status::Stopped => "The command was not run: the user stopped the reply.",
+            _ => "The command was not run: the reply ended early.",
+        };
+        reply.close_open_tools(reason);
+        reply.status = status;
     }
 
-    /// Messages to send as context: everything with text, minus failed replies.
-    pub fn history(&self) -> Vec<(Role, String)> {
-        self.messages
-            .iter()
-            .filter(|m| !m.text.is_empty() && !matches!(m.status, Status::Failed(_)))
-            .map(|m| (m.role, m.text.clone()))
-            .collect()
+    /// Fixes up a conversation read from disk: old message format, and a turn
+    /// that was in progress when the app quit.
+    pub fn restore(&mut self) {
+        for message in &mut self.messages {
+            message.upgrade_legacy();
+        }
+        self.finish_reply(Status::Stopped);
     }
 }
 
@@ -86,18 +258,81 @@ impl Conversation {
 mod tests {
     use super::*;
 
+    fn tool(call_id: &str, state: ToolState, result: Option<&str>) -> Part {
+        Part::Tool(ToolRun {
+            call_id: call_id.into(),
+            name: "exec_command".into(),
+            arguments: "{}".into(),
+            command: "ls".into(),
+            workdir: None,
+            state,
+            output: String::new(),
+            exit_code: None,
+            result: result.map(str::to_owned),
+        })
+    }
+
     #[test]
-    fn history_skips_empty_and_failed_replies() {
-        let mut c = Conversation::default();
-        c.push_user("one".into());
-        c.start_reply();
-        c.streaming_reply().unwrap().text.push_str("partial");
-        c.finish_reply(Status::Failed("boom".into()));
-        c.push_user("two".into());
-        c.start_reply();
+    fn reads_chats_saved_before_parts() {
+        let json = r#"{"messages":[
+            {"role":"User","text":"hi","reasoning":"","status":"Done"},
+            {"role":"Assistant","text":"hello","reasoning":"thinking","status":"Streaming"}
+        ]}"#;
+        let mut c: Conversation = serde_json::from_str(json).unwrap();
+        c.restore();
+        assert_eq!(c.messages()[0].text(), "hi");
         assert_eq!(
-            c.history(),
-            vec![(Role::User, "one".into()), (Role::User, "two".into())]
+            c.messages()[1].parts,
+            vec![
+                Part::Reasoning("thinking".into()),
+                Part::Text("hello".into())
+            ]
         );
+        assert_eq!(c.messages()[1].status, Status::Stopped);
+    }
+
+    #[test]
+    fn streams_text_and_reasoning_into_parts() {
+        let mut c = Conversation::default();
+        c.start_reply();
+        let reply = c.streaming_reply().unwrap();
+        reply.push_reasoning("a");
+        reply.push_reasoning("b");
+        reply.push_text("x");
+        reply.push_text("y");
+        assert_eq!(
+            reply.parts,
+            vec![Part::Reasoning("ab".into()), Part::Text("xy".into())]
+        );
+    }
+
+    #[test]
+    fn answers_each_finished_tool_once() {
+        let mut c = Conversation::default();
+        c.start_reply();
+        let reply = c.streaming_reply().unwrap();
+        reply
+            .parts
+            .push(tool("call_1", ToolState::Finished, Some("ok")));
+        reply.parts.push(tool("call_2", ToolState::Pending, None));
+        assert!(reply.has_open_tools());
+        assert_eq!(reply.answer_tools(), 1);
+        assert_eq!(reply.answer_tools(), 0);
+        assert_eq!(reply.items[0]["call_id"], "call_1");
+    }
+
+    #[test]
+    fn stopping_closes_open_tools() {
+        let mut c = Conversation::default();
+        c.start_reply();
+        c.streaming_reply()
+            .unwrap()
+            .parts
+            .push(tool("call_1", ToolState::Running, None));
+        c.finish_reply(Status::Stopped);
+        let reply = &c.messages()[0];
+        assert_eq!(reply.tools().next().unwrap().state, ToolState::Cancelled);
+        assert_eq!(reply.items.len(), 1);
+        assert_eq!(reply.items[0]["type"], "function_call_output");
     }
 }

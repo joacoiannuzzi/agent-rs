@@ -1,9 +1,12 @@
 //! The egui app: owns UI state, applies actions from views and events from the backend.
 
 mod action;
+mod agent;
 mod state;
 mod theme;
 mod views;
+
+use std::path::PathBuf;
 
 use eframe::egui::{self, Key, KeyboardShortcut, Margin, Modifiers};
 use egui_commonmark::CommonMarkCache;
@@ -13,7 +16,7 @@ use self::state::{Composer, LoginState, ModelsState};
 use crate::auth::Account;
 use crate::backend::{Backend, BackendEvent};
 use crate::chats::{ChatId, ChatStore, Chats};
-use crate::codex::{ChatRequest, ModelInfo, StreamEvent, TitleRequest};
+use crate::codex::ModelInfo;
 use crate::conversation::{Conversation, Status};
 use crate::settings::Settings;
 
@@ -28,8 +31,12 @@ pub struct AgentApp {
     chats: Chats,
     /// The open chat; `None` is a new chat that has no messages yet.
     current: Option<ChatId>,
-    /// The chat receiving the reply that is streaming, if any.
+    /// The chat whose turn is in progress (streaming or waiting on a tool), if any.
     streaming: Option<ChatId>,
+    /// Model rounds so far in the turn in progress.
+    rounds: usize,
+    /// Where commands run unless the model picks a directory.
+    workdir: PathBuf,
     /// Shown in place of a chat that doesn't exist yet.
     blank: Conversation,
     /// Problem saving or loading chats, shown in the sidebar.
@@ -56,9 +63,14 @@ impl AgentApp {
             chats,
             current: None,
             streaming: None,
+            rounds: 0,
+            workdir: dirs::home_dir().unwrap_or_else(|| PathBuf::from(".")),
             blank: Conversation::default(),
             notice: (!errors.is_empty()).then(|| errors.join("\n")),
-            composer: Composer { text: String::new(), focus: true },
+            composer: Composer {
+                text: String::new(),
+                focus: true,
+            },
             md_cache: CommonMarkCache::default(),
         }
     }
@@ -66,39 +78,17 @@ impl AgentApp {
     fn handle_event(&mut self, event: BackendEvent) {
         match event {
             BackendEvent::Stream { id, event } => {
-                if !self.backend.is_current_chat(id) {
-                    return;
-                }
-                match event {
-                    StreamEvent::Text(delta) => {
-                        if let Some(reply) = self.streaming_reply() {
-                            reply.text.push_str(&delta);
-                        }
-                    }
-                    StreamEvent::Reasoning(delta) => {
-                        if let Some(reply) = self.streaming_reply() {
-                            reply.reasoning.push_str(&delta);
-                        }
-                    }
-                    StreamEvent::Completed => {
-                        self.backend.finish_chat();
-                        let chat_id = self.streaming.clone();
-                        self.finish_stream(Status::Done);
-                        if let Some(chat_id) = chat_id {
-                            self.request_title(&chat_id);
-                        }
-                    }
-                    StreamEvent::Incomplete(reason) => {
-                        self.backend.finish_chat();
-                        self.finish_stream(Status::Incomplete(reason));
-                    }
+                if self.backend.is_current_chat(id) {
+                    self.on_stream_event(event);
                 }
             }
             BackendEvent::StreamFailed { id, error } => {
                 if self.backend.is_current_chat(id) {
-                    self.backend.finish_chat();
-                    self.finish_stream(Status::Failed(error));
+                    self.on_stream_failed(error);
                 }
+            }
+            BackendEvent::ToolFinished { call_id, output } => {
+                self.on_tool_finished(&call_id, output)
             }
             BackendEvent::Models(Ok(models)) => {
                 if !models.iter().any(|m| m.slug == self.settings.model)
@@ -169,8 +159,7 @@ impl AgentApp {
             Action::SelectChat(id) => self.open_chat(Some(id)),
             Action::DeleteChat(id) => {
                 if self.streaming.as_deref() == Some(id.as_str()) {
-                    self.backend.stop_chat();
-                    self.streaming = None;
+                    self.stop_turn();
                 }
                 if self.current.as_deref() == Some(id.as_str()) {
                     self.current = None;
@@ -181,11 +170,9 @@ impl AgentApp {
             }
             Action::ToggleSidebar => self.settings.sidebar_open = !self.settings.sidebar_open,
             Action::Send(text) => self.send(text),
-            Action::Stop => {
-                if self.backend.stop_chat() {
-                    self.finish_stream(Status::Stopped);
-                }
-            }
+            Action::Stop => self.stop_turn(),
+            Action::ApproveTool(call_id) => self.approve_tool(&call_id),
+            Action::DenyTool(call_id) => self.deny_tool(&call_id),
             Action::Prefill(text) => {
                 self.composer.text = text;
                 self.composer.focus = true;
@@ -204,82 +191,6 @@ impl AgentApp {
     fn open_chat(&mut self, id: Option<ChatId>) {
         self.current = id;
         self.composer.focus = true;
-    }
-
-    fn send(&mut self, text: String) {
-        let text = text.trim().to_owned();
-        let Some(model) = self.current_model().map(|m| m.slug.clone()) else {
-            return;
-        };
-        if text.is_empty() || self.is_current_streaming() {
-            return;
-        }
-        // One reply streams at a time: sending here stops a reply in another chat.
-        if self.backend.stop_chat() {
-            self.finish_stream(Status::Stopped);
-        }
-
-        let id = match &self.current {
-            Some(id) if self.chats.get(id).is_some() => id.clone(),
-            _ => self.chats.create(&text),
-        };
-        let Some(chat) = self.chats.get_mut(&id) else {
-            return;
-        };
-        chat.conversation.push_user(text);
-        let history = chat.conversation.history();
-        chat.conversation.start_reply();
-        self.chats.touch(&id);
-        self.persist(&id);
-
-        self.current = Some(id.clone());
-        self.streaming = Some(id);
-        self.backend.send_chat(ChatRequest {
-            model,
-            effort: self.settings.effort.clone(),
-            history,
-        });
-    }
-
-    /// Asks the model to title a chat after its first full exchange, once per chat.
-    fn request_title(&mut self, chat_id: &str) {
-        let Some(model) = self.current_model() else {
-            return;
-        };
-        let (slug, effort) = (model.slug.clone(), model.lightest_effort());
-        let Some(chat) = self.chats.get_mut(chat_id) else {
-            return;
-        };
-        if chat.auto_titled {
-            return;
-        }
-        let Some((user_message, reply)) = chat.first_exchange() else {
-            return;
-        };
-        let request = TitleRequest {
-            model: slug,
-            effort,
-            user_message: user_message.to_owned(),
-            reply: reply.to_owned(),
-        };
-        chat.auto_titled = true;
-        self.backend.generate_title(chat_id.to_owned(), request);
-    }
-
-    fn streaming_reply(&mut self) -> Option<&mut crate::conversation::Message> {
-        let id = self.streaming.as_deref()?;
-        self.chats.get_mut(id)?.conversation.streaming_reply()
-    }
-
-    /// Ends the streaming reply with `status` and saves its chat.
-    fn finish_stream(&mut self, status: Status) {
-        let Some(id) = self.streaming.take() else {
-            return;
-        };
-        if let Some(chat) = self.chats.get_mut(&id) {
-            chat.conversation.finish_reply(status);
-            self.persist(&id);
-        }
     }
 
     fn persist(&mut self, id: &str) {
@@ -337,7 +248,11 @@ impl AgentApp {
         }
 
         egui::Panel::top("header")
-            .frame(egui::Frame::new().fill(panel_fill).inner_margin(Margin::symmetric(16, 10)))
+            .frame(
+                egui::Frame::new()
+                    .fill(panel_fill)
+                    .inner_margin(Margin::symmetric(16, 10)),
+            )
             .show(ui, |ui| {
                 let props = views::header::HeaderProps {
                     account,
@@ -349,7 +264,11 @@ impl AgentApp {
             });
 
         egui::Panel::bottom("composer")
-            .frame(egui::Frame::new().fill(panel_fill).inner_margin(Margin::symmetric(16, 8)))
+            .frame(
+                egui::Frame::new()
+                    .fill(panel_fill)
+                    .inner_margin(Margin::symmetric(16, 8)),
+            )
             .show_separator_line(false)
             .show(ui, |ui| {
                 let props = views::composer::ComposerProps {
@@ -360,13 +279,22 @@ impl AgentApp {
             });
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(panel_fill).inner_margin(Margin::symmetric(16, 0)))
+            .frame(
+                egui::Frame::new()
+                    .fill(panel_fill)
+                    .inner_margin(Margin::symmetric(16, 0)),
+            )
             .show(ui, |ui| {
                 let current = self.current.as_deref();
                 let conversation = current
                     .and_then(|id| self.chats.get(id))
                     .map_or(&self.blank, |chat| &chat.conversation);
-                actions.extend(views::chat::show(ui, current, conversation, &mut self.md_cache));
+                actions.extend(views::chat::show(
+                    ui,
+                    current,
+                    conversation,
+                    &mut self.md_cache,
+                ));
             });
 
         actions
