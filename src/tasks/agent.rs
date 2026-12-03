@@ -1,8 +1,12 @@
 //! Sub-agents: a model loop of their own, run by the backend, that works on
-//! one task with a fresh context and ends with a report. They read files and
-//! search the web freely; a shell command or patch runs only when it would
-//! run without asking in the chat's approval mode (sub-agents can't ask the
-//! user), checked when the call is made, so switching modes applies at once.
+//! one task with a fresh context and ends with a report. They read files,
+//! search the web and load skills freely; a shell command, patch or MCP call
+//! runs only when it would run without asking in the chat's approval mode
+//! (sub-agents can't ask the user), checked when the call is made, so
+//! switching modes applies at once. After their allowance of rounds they are
+//! asked for a report of what they got done.
+
+mod extras;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError, RwLock};
@@ -11,15 +15,19 @@ use serde_json::{Value, json};
 
 use crate::chats::AllowedCommand;
 use crate::codex::{ApiError, ChatRequest, CodexClient, ModelInfo, StreamEvent, message_item};
+use crate::mcp::SharedTools;
 use crate::permissions::saved::SavedRules;
 use crate::permissions::{CallKind, CallReview, PermissionMode, Verdict, classifier};
+use crate::skills::{self, Skill};
 use crate::tools::files::{FileCall, FileOutput};
 use crate::tools::patch::{self, PatchOutput};
 use crate::tools::shell::{self, ShellCall};
 use crate::tools::{self, files};
 
-/// Model rounds a sub-agent gets before it must stop.
-const MAX_ROUNDS: usize = 40;
+/// Rounds of tool calls a sub-agent gets unless `spawn_agent` asks for more.
+pub const DEFAULT_ROUNDS: usize = 40;
+/// The most rounds `spawn_agent` can ask for.
+pub const MAX_ROUNDS: usize = 100;
 
 /// The approval mode, shared with the app so a change reaches running sub-agents.
 pub type SharedMode = Arc<RwLock<PermissionMode>>;
@@ -45,6 +53,14 @@ pub struct AgentJob {
     pub allowed: Vec<AllowedCommand>,
     /// Rules saved for project folders, as when the sub-agent started.
     pub saved: SavedRules,
+    /// MCP tools (by function name) the chat always allows.
+    pub allowed_tools: Vec<String>,
+    /// The MCP tools connected when it started.
+    pub mcp: SharedTools,
+    /// The skills turned on, for `load_skill`.
+    pub skills: Vec<Skill>,
+    /// Rounds of tool calls before it must report.
+    pub max_rounds: usize,
     /// The model Auto mode checks calls with, if any.
     pub classifier: Option<ModelInfo>,
     /// The chat's latest user messages, for the classifier.
@@ -67,29 +83,8 @@ pub async fn run(
 ) -> Result<String, String> {
     let mut input = vec![message_item("user", &job.prompt)];
     on_update(Update::Activity("Thinking".into()));
-    for _ in 0..MAX_ROUNDS {
-        let can_change = read_mode(&job.mode) != PermissionMode::Ask;
-        let request = ChatRequest {
-            model: job.model.clone(),
-            effort: job.effort.clone(),
-            input: input.clone(),
-            tools: tools::agent_specs(job.freeform_apply_patch, can_change),
-            parallel_tool_calls: job.parallel_tool_calls,
-            environment: environment(&job),
-        };
-        let mut items = Vec::new();
-        let mut incomplete = None;
-        client
-            .stream_chat(request, |event| match event {
-                StreamEvent::Item(item) => items.push(item),
-                StreamEvent::Incomplete(reason) => incomplete = Some(reason),
-                _ => {}
-            })
-            .await
-            .map_err(|e| match e {
-                ApiError::SignedOut(e) | ApiError::Message(e) => e,
-            })?;
-
+    for _ in 0..job.max_rounds {
+        let (items, incomplete) = round(client, &job, &input).await?;
         let calls: Vec<Call> = items.iter().filter_map(Call::from_item).collect();
         input.extend(items.iter().filter_map(crate::codex::replay_item));
         for text in items.iter().filter_map(message_text) {
@@ -124,8 +119,78 @@ pub async fn run(
         }
         on_update(Update::Activity("Thinking".into()));
     }
-    Err(format!(
-        "It reached {MAX_ROUNDS} rounds of tool calls without finishing."
+    wrap_up(client, &job, input, &on_update).await
+}
+
+/// Streams one model round; returns its output items, and why the reply
+/// was cut short if it was.
+async fn round(
+    client: &CodexClient,
+    job: &AgentJob,
+    input: &[Value],
+) -> Result<(Vec<Value>, Option<String>), String> {
+    let mode = read_mode(&job.mode);
+    let mut tools = tools::agent_specs(job.freeform_apply_patch, mode != PermissionMode::Ask);
+    tools.extend(extras::specs(job, mode));
+    let request = ChatRequest {
+        model: job.model.clone(),
+        effort: job.effort.clone(),
+        input: input.to_vec(),
+        tools,
+        parallel_tool_calls: job.parallel_tool_calls,
+        environment: environment(job),
+    };
+    let mut items = Vec::new();
+    let mut incomplete = None;
+    client
+        .stream_chat(request, |event| match event {
+            StreamEvent::Item(item) => items.push(item),
+            StreamEvent::Incomplete(reason) => incomplete = Some(reason),
+            _ => {}
+        })
+        .await
+        .map_err(|e| match e {
+            ApiError::SignedOut(e) | ApiError::Message(e) => e,
+        })?;
+    Ok((items, incomplete))
+}
+
+/// After its last allowed round: asks for a report of what it got done,
+/// marked as unfinished. Tool calls in that reply don't run.
+async fn wrap_up(
+    client: &CodexClient,
+    job: &AgentJob,
+    mut input: Vec<Value>,
+    on_update: &impl Fn(Update),
+) -> Result<String, String> {
+    let rounds = job.max_rounds;
+    let limit = format!("It used all {rounds} rounds of tool calls it had");
+    on_update(Update::Log(format!("{limit}; asking for its report.")));
+    on_update(Update::Activity("Writing its report".into()));
+    input.push(message_item(
+        "user",
+        &format!(
+            "You have used all {rounds} rounds of tool calls you get, so you can't call any \
+more tools. Reply now with your report: what you found or did, and what is left undone."
+        ),
+    ));
+    let (items, _) = round(client, job, &input).await?;
+    let report = items
+        .iter()
+        .filter_map(message_text)
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    if report.trim().is_empty() {
+        return Err(format!("{limit} without finishing, and wrote no report."));
+    }
+    let more = if rounds < MAX_ROUNDS {
+        format!(" `spawn_agent` can give a sub-agent up to {MAX_ROUNDS} rounds with `max_rounds`.")
+    } else {
+        String::new()
+    };
+    Ok(format!(
+        "[The sub-agent stopped at its limit of {rounds} rounds of tool calls, so its work may \
+be unfinished.{more}]\n\n{report}"
     ))
 }
 
@@ -147,8 +212,9 @@ are told why. Then carry on without them and say in your report what you couldn'
 anything that changes files or settings."
         }
     };
+    let extras = extras::environment(job, read_mode(&job.mode));
     format!(
-        "{}\n- Commands and patches: {approval}\n\nYou are a sub-agent. The main agent in the \
+        "{}\n- Commands and patches: {approval}{extras}\n\nYou are a sub-agent. The main agent in the \
 user's chat gave you one task: “{}”. Work on it on your own: nobody sees your messages while you \
 work and you can't ask questions, so make reasonable choices and keep going. Prefer \
 `read_files`, `list_dir` and `grep_files` for looking at files. When you are done, reply with a \
@@ -258,12 +324,19 @@ impl Call {
                     Err(error) => error,
                 }
             }
+            (skills::tool::NAME, false) => {
+                extras::load_skill(job, &self.arguments, on_update).await
+            }
+            (name, false) if job.mcp.get(name).is_some() => {
+                extras::run_mcp(client, job, name, &self.arguments, on_update).await
+            }
             (name, _) => format!(
-                "Unknown tool `{name}`. You can use `{}`, `web_search`, and `{}` and `{}` when \
-they are offered.",
+                "Unknown tool `{name}`. You can use `{}`, `web_search`, and `{}`, `{}`, `{}` \
+and MCP tools when they are offered.",
                 files::NAMES.join("`, `"),
                 shell::NAME,
-                patch::NAME
+                patch::NAME,
+                skills::tool::NAME
             ),
         }
     }
@@ -370,6 +443,16 @@ async fn allowed(
         folder: job.workdir.clone(),
         user_messages: job.user_messages.clone(),
     };
+    auto_check(client, job, review).await
+}
+
+/// What Auto mode makes of a call: the local rules decide, or the safety
+/// check does; the error says why it may not run.
+async fn auto_check(
+    client: &CodexClient,
+    job: &AgentJob,
+    review: CallReview,
+) -> Result<(), String> {
     match review.check_locally() {
         Verdict::Allow(_) => Ok(()),
         Verdict::Ask(reason) => Err(reason),
@@ -560,6 +643,10 @@ mod tests {
                 dir: PathBuf::from("/p"),
             }],
             saved: SavedRules::default(),
+            allowed_tools: Vec::new(),
+            mcp: SharedTools::default(),
+            skills: Vec::new(),
+            max_rounds: DEFAULT_ROUNDS,
             classifier: None,
             user_messages: Vec::new(),
         }
@@ -649,5 +736,207 @@ mod tests {
                 .is_ok()
         );
         assert!(environment(&auto).contains("without the user seeing them first"));
+    }
+
+    fn mcp_tool(name: &str, read_only: bool) -> crate::mcp::McpTool {
+        crate::mcp::McpTool {
+            function: format!("mcp__docs__{name}"),
+            server: "docs".into(),
+            def: crate::mcp::client::ToolDef {
+                name: name.into(),
+                description: String::new(),
+                input_schema: json!({"type": "object"}),
+                read_only,
+            },
+        }
+    }
+
+    /// A job with MCP tools `search` (read-only), `pin` (always allowed in the
+    /// chat) and `delete`.
+    fn mcp_job(mode: PermissionMode) -> AgentJob {
+        let mut job = job(mode);
+        job.mcp = SharedTools::for_test(vec![
+            mcp_tool("search", true),
+            mcp_tool("pin", false),
+            mcp_tool("delete", false),
+        ]);
+        job.allowed_tools = vec!["mcp__docs__pin".into()];
+        job
+    }
+
+    fn offered(job: &AgentJob) -> Vec<String> {
+        extras::specs(job, read_mode(&job.mode))
+            .iter()
+            .filter_map(|spec| spec["name"].as_str().map(str::to_owned))
+            .collect()
+    }
+
+    /// Runs `function` through the sub-agent's dispatch; the servers aren't
+    /// connected, so a call that is let through fails with that.
+    async fn call_mcp(job: &AgentJob, function: &str) -> String {
+        let http = reqwest::Client::new();
+        let auth =
+            crate::auth::AuthStore::in_memory(http.clone(), crate::auth::tokens_for_tests("acct"));
+        let client = CodexClient::with_base_url(http, auth, "http://127.0.0.1:9");
+        let call = Call {
+            call_id: "c".into(),
+            name: function.into(),
+            arguments: "{}".into(),
+            custom: false,
+        };
+        match call.run(&client, job, &|_| {}).await {
+            Value::String(text) => text,
+            other => other.to_string(),
+        }
+    }
+
+    #[tokio::test]
+    async fn runs_mcp_tools_a_saved_rule_covers() {
+        use crate::permissions::saved::{Rule, Scope};
+        let mut ask = mcp_job(PermissionMode::Ask);
+        let delete = Rule::Tool {
+            function: "mcp__docs__delete".into(),
+        };
+        ask.saved.add(Scope::Everywhere, delete).unwrap();
+        assert_eq!(offered(&ask).len(), 3);
+        assert!(
+            call_mcp(&ask, "mcp__docs__delete")
+                .await
+                .contains("isn't connected")
+        );
+    }
+
+    #[tokio::test]
+    async fn gates_mcp_calls_like_commands() {
+        let not_connected = "isn't connected";
+        let ask = mcp_job(PermissionMode::Ask);
+        // Ask mode offers only the tools that run without asking.
+        assert_eq!(offered(&ask), ["mcp__docs__search", "mcp__docs__pin"]);
+        assert!(
+            call_mcp(&ask, "mcp__docs__search")
+                .await
+                .contains(not_connected)
+        );
+        assert!(
+            call_mcp(&ask, "mcp__docs__pin")
+                .await
+                .contains(not_connected)
+        );
+        let refused = call_mcp(&ask, "mcp__docs__delete").await;
+        assert!(
+            refused.starts_with("The tool was not run: the user approves each call"),
+            "{refused}"
+        );
+        assert!(environment(&ask).contains("only those that only read"));
+
+        // Auto mode offers them all; without a model for the safety check,
+        // what needs one is refused.
+        let auto = mcp_job(PermissionMode::Auto);
+        assert_eq!(offered(&auto).len(), 3);
+        let refused = call_mcp(&auto, "mcp__docs__delete").await;
+        assert!(refused.contains("no model is available"), "{refused}");
+        assert!(
+            call_mcp(&auto, "mcp__docs__pin")
+                .await
+                .contains(not_connected)
+        );
+
+        // The mode is read at each call.
+        *auto.mode.write().unwrap() = PermissionMode::Bypass;
+        assert!(
+            call_mcp(&auto, "mcp__docs__delete")
+                .await
+                .contains(not_connected)
+        );
+
+        // Without MCP tools or skills, nothing extra is offered.
+        let plain = job(PermissionMode::Bypass);
+        assert!(offered(&plain).is_empty());
+        assert!(
+            call_mcp(&plain, "mcp__docs__search")
+                .await
+                .starts_with("Unknown tool")
+        );
+    }
+
+    #[tokio::test]
+    async fn loads_skills() {
+        let base =
+            std::env::temp_dir().join(format!("agent-rs-subagent-skill-{}", std::process::id()));
+        let dir = base.join("pdf");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("SKILL.md"),
+            "---\nname: pdf\ndescription: d\n---\nUse pdftotext.\n",
+        )
+        .unwrap();
+        let mut job = job(PermissionMode::Ask);
+        job.skills = vec![Skill {
+            name: "pdf".into(),
+            description: "Reads PDFs".into(),
+            source: skills::Source::User,
+            dir: dir.clone(),
+        }];
+        assert_eq!(offered(&job), [skills::tool::NAME]);
+        assert!(environment(&job).contains("- pdf: Reads PDFs"));
+        let http = reqwest::Client::new();
+        let auth =
+            crate::auth::AuthStore::in_memory(http.clone(), crate::auth::tokens_for_tests("acct"));
+        let client = CodexClient::with_base_url(http, auth, "http://127.0.0.1:9");
+        let call = |name: &str| Call {
+            call_id: "c".into(),
+            name: skills::tool::NAME.into(),
+            arguments: json!({ "name": name }).to_string(),
+            custom: false,
+        };
+        let loaded = call("pdf").run(&client, &job, &|_| {}).await.to_string();
+        assert!(loaded.contains("Use pdftotext."), "{loaded}");
+        let unknown = call("docx").run(&client, &job, &|_| {}).await.to_string();
+        assert!(unknown.contains("Available skills: pdf."), "{unknown}");
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[tokio::test]
+    async fn reports_what_it_got_done_at_the_round_limit() {
+        let (base, mut requests) = serve(vec![
+            sse(&[
+                json!({"type": "function_call", "call_id": "c1", "name": "list_dir",
+                         "arguments": "{\"path\":\".\"}"}),
+            ]),
+            sse(&[json!({"type": "message", "role": "assistant",
+                         "content": [{"type": "output_text", "text": "Half done."}]})]),
+        ])
+        .await;
+        let http = reqwest::Client::new();
+        let auth =
+            crate::auth::AuthStore::in_memory(http.clone(), crate::auth::tokens_for_tests("acct"));
+        let client = CodexClient::with_base_url(http, auth, &base);
+        let mut job = job(PermissionMode::Ask);
+        job.workdir = std::env::temp_dir();
+        job.max_rounds = 1;
+        let report = run(&client, job, |_| {}).await.unwrap();
+        assert!(
+            report.starts_with("[The sub-agent stopped at its limit of 1 rounds"),
+            "{report}"
+        );
+        assert!(
+            report.contains("up to 100 rounds with `max_rounds`"),
+            "{report}"
+        );
+        assert!(report.ends_with("\n\nHalf done."), "{report}");
+
+        requests.recv().await.unwrap();
+        let last = requests.recv().await.unwrap();
+        let input = last["input"].as_array().unwrap();
+        // The call's result goes along with the request for a report.
+        assert!(
+            input
+                .iter()
+                .any(|item| item["type"] == "function_call_output")
+        );
+        let ask = input.last().unwrap()["content"][0]["text"]
+            .as_str()
+            .unwrap();
+        assert!(ask.starts_with("You have used all 1 rounds"), "{ask}");
     }
 }

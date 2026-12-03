@@ -111,7 +111,7 @@ impl AgentApp {
         }
     }
 
-    fn enabled_skills(&self) -> Vec<&Skill> {
+    pub(super) fn enabled_skills(&self) -> Vec<&Skill> {
         self.skills.enabled(&self.settings.disabled_skills)
     }
 

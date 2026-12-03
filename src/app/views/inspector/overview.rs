@@ -297,6 +297,7 @@ fn turn_state(busy: bool, messages: &[Message]) -> &'static str {
         (Role::Assistant, Status::Stopped) => "Stopped",
         (Role::Assistant, Status::Failed(_)) => "Failed",
         (Role::Assistant, Status::Incomplete(_)) => "Ended early",
+        (Role::Assistant, Status::RoundLimit(_)) => "Paused",
         _ => "Idle",
     }
 }

@@ -218,12 +218,19 @@ which returns what it prints next; read it with `{}` and stop it with `{}`. A \
             Ok(call) => call,
             Err(error) => return self.finish_task_call(call_id, None, false, error.clone(), error),
         };
-        let (Some(chat_id), Some(model)) = (self.streaming.clone(), self.current_model()) else {
+        let (Some(chat_id), Some(current)) = (self.streaming.clone(), self.current_model()) else {
             return;
         };
+        let models = self.models.list();
+        let effort = self.settings.effort.as_deref();
+        let (model, effort) = match task_tools::pick_model(&call, models, current, effort) {
+            Ok((model, effort)) => (model.clone(), effort),
+            Err(error) => return self.finish_task_call(call_id, None, false, error.clone(), error),
+        };
+        let chat = self.chats.get(&chat_id);
         let job = AgentJob {
             model: model.slug.clone(),
-            effort: self.settings.effort.clone(),
+            effort: effort.clone(),
             freeform_apply_patch: model.freeform_apply_patch,
             parallel_tool_calls: model.parallel_tool_calls,
             description: call.description.clone(),
@@ -231,12 +238,16 @@ which returns what it prints next; read it with `{}` and stop it with `{}`. A \
             workdir: workdir.to_owned(),
             environment: agent_environment(workdir) + &self.project_docs_section(workdir),
             mode: self.shared_mode.clone(),
-            allowed: self
-                .chats
-                .get(&chat_id)
+            allowed: chat
                 .map(|chat| chat.allowed_commands.clone())
                 .unwrap_or_default(),
             saved: self.saved_rules.clone(),
+            allowed_tools: chat
+                .map(|chat| chat.allowed_tools.clone())
+                .unwrap_or_default(),
+            mcp: self.backend.mcp().share(),
+            skills: self.enabled_skills().into_iter().cloned().collect(),
+            max_rounds: call.rounds(),
             classifier: self.classifier_model().cloned(),
             user_messages: self.recent_user_messages(&chat_id),
         };
@@ -248,6 +259,12 @@ which returns what it prints next; read it with `{}` and stop it with `{}`. A \
             call.prompt,
             waiting,
         );
+        if let Some(task) = self.tasks.get_mut(&id) {
+            task.model = Some(match effort {
+                Some(effort) => format!("{} · {effort}", model.display_name),
+                None => model.display_name.clone(),
+            });
+        }
         self.backend.start_agent(id.clone(), job);
         if call.run_in_background {
             let result = format!(

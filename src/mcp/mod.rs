@@ -18,6 +18,7 @@ mod mock;
 mod names;
 pub mod oauth;
 mod output;
+mod shared;
 mod signin;
 
 use std::collections::HashSet;
@@ -38,6 +39,7 @@ use self::config::{HttpConfig, ServerConfig, StdioConfig, Transport};
 pub use self::names::PREFIX;
 use self::oauth::Challenge;
 pub use self::output::McpOutput;
+pub use self::shared::SharedTools;
 
 /// How long a server has to start and answer `initialize`.
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
@@ -125,6 +127,24 @@ pub struct McpTool {
     pub function: String,
     pub server: String,
     pub def: ToolDef,
+}
+
+impl McpTool {
+    /// The function definition the model sees.
+    pub fn spec(&self) -> Value {
+        let description = if self.def.description.is_empty() {
+            format!("`{}` from the MCP server `{}`.", self.def.name, self.server)
+        } else {
+            self.def.description.clone()
+        };
+        json!({
+            "type": "function",
+            "name": self.function,
+            "description": description,
+            "strict": false,
+            "parameters": self.def.input_schema,
+        })
+    }
 }
 
 /// A sign-in in progress.
@@ -756,22 +776,7 @@ impl McpManager {
 
     /// Function definitions for every connected tool, sent with each request.
     pub fn specs(&self) -> Vec<Value> {
-        self.tools()
-            .map(|tool| {
-                let description = if tool.def.description.is_empty() {
-                    format!("`{}` from the MCP server `{}`.", tool.def.name, tool.server)
-                } else {
-                    tool.def.description.clone()
-                };
-                json!({
-                    "type": "function",
-                    "name": tool.function,
-                    "description": description,
-                    "strict": false,
-                    "parameters": tool.def.input_schema,
-                })
-            })
-            .collect()
+        self.tools().map(McpTool::spec).collect()
     }
 
     /// Lines for the model's environment text about the servers: the

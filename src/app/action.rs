@@ -133,6 +133,8 @@ pub enum Action {
     },
     /// Drop the reply at this index (the last message) and send its prompt again.
     Regenerate(usize),
+    /// Let the open chat's reply that paused at the round limit go on.
+    ContinueTurn,
     /// Open a new chat holding a copy of the messages up to and including this index.
     BranchFrom(usize),
 

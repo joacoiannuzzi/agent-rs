@@ -87,6 +87,7 @@ src/
     auth.rs          mcp-auth.json: per-server clients and tokens, refreshing
     names.rs         mcp__<server>__<tool> function names
     output.rs        tool results as text for the model and the chat
+    shared.rs        the connected tools, copied for a sub-agent to call
   tools/
     shell.rs         exec_command: runs a command in your login shell
     patch.rs         apply_patch: parses and applies Codex-format patches
@@ -100,6 +101,7 @@ src/
   tasks/
     mod.rs           background tasks: status, unread output, news for the model
     agent.rs         sub-agents: their own model loop, calls checked by the approval mode
+    agent/extras.rs  MCP tools and load_skill for sub-agents
   skills/
     mod.rs           finding skill folders (SKILL.md), project over user
     frontmatter.rs   forgiving SKILL.md frontmatter reader
@@ -161,8 +163,9 @@ or quit; it is never saved, so every launch starts by asking. See
 [Auto mode](#auto-mode) for the middle ground. Commands run in your login shell (`$SHELL -lc`), from the chat's folder unless
 the model picks another `workdir`, with no stdin and a 120-second timeout (the model may ask
 for up to 10 minutes). Their output shows in the chat as it arrives. The model sees up to 16 KB of output; longer output keeps its start
-and end. A turn stops after 50 rounds of tool calls. **Stop** ends the turn and kills any
-running command.
+and end. After 50 rounds of tool calls in a row a turn pauses, so it never runs on without
+you: **Continue** under the reply lets it go on for another 50 rounds (or just send a
+message). **Stop** ends the turn and kills any running command.
 
 ## Background tasks and sub-agents
 
@@ -191,17 +194,25 @@ running one yourself: expand it in the task list for a line that sends text and 
 **^C** and **^D** buttons.
 
 `spawn_agent` hands a self-contained task to a sub-agent: a model loop of its own, with a
-fresh context, the same model and effort, and the chat's folder. The model can start several
-in one round to work side by side. A sub-agent reads files and searches the web freely; it
-can run commands and apply patches only when they would run without asking, since it can't
-ask you: never in Ask mode, what the rules or the safety check allow in Auto mode, anything
-in Bypass mode, plus commands the chat always allows or a saved project rule covers. The mode is checked at each call, so
-switching modes reaches running sub-agents. By default the call waits for the sub-agent's
-report (its card shows the log as it works); with `run_in_background: true` it returns at
-once.
+fresh context and the chat's folder. The model can start several in one round to work side
+by side. It runs on the chat's model and effort unless the call picks another `model` (one of
+those in the model menu, listed in the tool's definition) and `effort` (one that model takes);
+an unknown one gets an error back listing the valid ones. The tool's description steers the
+model toward a smaller, faster model for simple lookups and summaries, and the chat's model
+for work that needs careful reasoning. A sub-agent reads files, searches the web and loads
+skills (`load_skill`) freely. It can run commands, apply patches and call MCP tools only when
+they would run without asking, since it can't ask you: never in Ask mode, what the rules or
+the safety check allow in Auto mode, anything in Bypass mode, plus commands and MCP tools the
+chat always allows or a saved project rule covers, and MCP tools their server marks as read-only. Anything else is refused,
+and the sub-agent is told why. The mode is checked at each call, so switching modes reaches
+running sub-agents; the MCP tools are those connected when it started. A sub-agent gets 40
+rounds of tool calls (`max_rounds` raises that, up to 100); when they run out it is asked for
+a report of what it got done, which comes back marked as possibly unfinished. By default the
+call waits for the sub-agent's report (its card shows the log as it works); with
+`run_in_background: true` it returns at once.
 
-The open chat's tasks are listed above the message box: what each one is, how long it has
-run (and a sub-agent's current step), or how it ended. Click one for its output, log and
+The open chat's tasks are listed above the message box: what each one is (with a
+sub-agent's model), how long it has run (and a sub-agent's current step), or how it ended. Click one for its output, log and
 report; **Stop** ends it, × hides an ended one. When a background task ends, the model is
 told in a `<task-notification>` message (shown in the chat as a folded *Background task
 update* line). If no reply is in progress it gets a turn right away to act on it, even in a
