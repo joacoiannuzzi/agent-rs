@@ -1,0 +1,429 @@
+use futures_util::StreamExt;
+use reqwest::{RequestBuilder, Response, StatusCode};
+use serde_json::{Value, json};
+
+use super::models::{ModelInfo, parse_models};
+use super::sse::{self, SseDecoder, StreamEvent};
+use super::title::{TITLE_CONTEXT_CHARS, TITLE_PROMPT, TitleRequest, clean_title, clip};
+use crate::auth::{AuthError, AuthStore, Credentials, ORIGINATOR};
+use crate::conversation::Role;
+use crate::fs_util::random_hex;
+
+const BASE_URL: &str = "https://chatgpt.com/backend-api/codex";
+/// The backend tailors the model list to the client version it is told.
+const CLIENT_VERSION: &str = "0.164.0";
+
+const SYSTEM_PROMPT: &str = "You are agent-rs, a helpful assistant in a desktop chat app. \
+Reply in the language the user writes in. Use Markdown when it helps: headings and lists for \
+structure, fenced code blocks for code. Be concise unless the user asks for detail.";
+
+#[derive(Debug)]
+pub enum ApiError {
+    /// The session is gone; the user must sign in again.
+    SignedOut(String),
+    Message(String),
+}
+
+impl From<AuthError> for ApiError {
+    fn from(err: AuthError) -> Self {
+        match err {
+            AuthError::SignedOut(msg) => ApiError::SignedOut(msg),
+            AuthError::Other(msg) => ApiError::Message(msg),
+        }
+    }
+}
+
+pub struct ChatRequest {
+    pub model: String,
+    pub effort: Option<String>,
+    pub history: Vec<(Role, String)>,
+}
+
+pub struct CodexClient {
+    http: reqwest::Client,
+    auth: AuthStore,
+    base_url: String,
+    session_id: String,
+}
+
+impl CodexClient {
+    pub fn new(http: reqwest::Client, auth: AuthStore) -> Self {
+        Self::with_base_url(http, auth, BASE_URL)
+    }
+
+    pub fn with_base_url(http: reqwest::Client, auth: AuthStore, base_url: &str) -> Self {
+        Self {
+            http,
+            auth,
+            base_url: base_url.trim_end_matches('/').to_owned(),
+            session_id: new_session_id(),
+        }
+    }
+
+    pub async fn list_models(&self) -> Result<Vec<ModelInfo>, ApiError> {
+        let url = format!("{}/models?client_version={CLIENT_VERSION}", self.base_url);
+        let resp = self.send(|creds| self.authorize(self.http.get(&url), creds)).await?;
+        let body: Value = resp
+            .json()
+            .await
+            .map_err(|e| ApiError::Message(format!("Unexpected model list: {e}")))?;
+        Ok(parse_models(&body))
+    }
+
+    /// Streams one reply, calling `on_event` for each piece until it completes.
+    pub async fn stream_chat(
+        &self,
+        request: ChatRequest,
+        on_event: impl FnMut(StreamEvent),
+    ) -> Result<(), ApiError> {
+        let body = self.request_body(
+            SYSTEM_PROMPT,
+            &request.model,
+            request.effort.as_deref(),
+            &request.history,
+            true,
+        );
+        self.stream(&body, on_event).await
+    }
+
+    /// Asks the model for a short title for a chat that starts with this exchange.
+    pub async fn generate_title(&self, request: TitleRequest) -> Result<String, ApiError> {
+        let history = [
+            (Role::User, clip(&request.user_message, TITLE_CONTEXT_CHARS)),
+            (Role::Assistant, clip(&request.reply, TITLE_CONTEXT_CHARS)),
+        ];
+        let body = self.request_body(
+            TITLE_PROMPT,
+            &request.model,
+            request.effort.as_deref(),
+            &history,
+            false,
+        );
+        let mut text = String::new();
+        self.stream(&body, |event| {
+            if let StreamEvent::Text(delta) = event {
+                text.push_str(&delta);
+            }
+        })
+        .await?;
+        clean_title(&text).ok_or_else(|| ApiError::Message("The model returned an empty title.".into()))
+    }
+
+    /// Posts a Responses request and feeds its events to `on_event` until a terminal one.
+    async fn stream(&self, body: &Value, mut on_event: impl FnMut(StreamEvent)) -> Result<(), ApiError> {
+        let url = format!("{}/responses", self.base_url);
+        let resp = self
+            .send(|creds| {
+                self.authorize(self.http.post(&url), creds)
+                    .header("accept", "text/event-stream")
+                    .json(body)
+            })
+            .await?;
+
+        let mut decoder = SseDecoder::default();
+        let mut handle = |payload: String| -> Result<bool, ApiError> {
+            match sse::parse_payload(&payload).map_err(ApiError::Message)? {
+                Some(event) => {
+                    let done = event.is_terminal();
+                    on_event(event);
+                    Ok(done)
+                }
+                None => Ok(false),
+            }
+        };
+
+        let mut stream = resp.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|e| ApiError::Message(format!("Connection lost: {e}")))?;
+            for payload in decoder.push(&chunk) {
+                if handle(payload)? {
+                    return Ok(());
+                }
+            }
+        }
+        if let Some(payload) = decoder.finish()
+            && handle(payload)?
+        {
+            return Ok(());
+        }
+        Err(ApiError::Message(
+            "The connection closed before the reply finished.".into(),
+        ))
+    }
+
+    fn request_body(
+        &self,
+        developer_prompt: &str,
+        model: &str,
+        effort: Option<&str>,
+        history: &[(Role, String)],
+        reasoning_summary: bool,
+    ) -> Value {
+        let mut input = vec![message_item("developer", developer_prompt)];
+        input.extend(history.iter().map(|(role, text)| match role {
+            Role::User => message_item("user", text),
+            Role::Assistant => message_item("assistant", text),
+        }));
+
+        let mut body = json!({
+            "model": model,
+            "stream": true,
+            "input": input,
+            "tool_choice": "auto",
+            "parallel_tool_calls": false,
+            "store": false,
+            "include": [],
+            "prompt_cache_key": self.session_id,
+        });
+        if let Some(effort) = effort {
+            body["reasoning"] = if reasoning_summary {
+                json!({ "effort": effort, "summary": "auto" })
+            } else {
+                json!({ "effort": effort })
+            };
+        }
+        body
+    }
+
+    fn authorize(&self, rb: RequestBuilder, creds: &Credentials) -> RequestBuilder {
+        rb.bearer_auth(&creds.access_token)
+            .header("chatgpt-account-id", &creds.account_id)
+            .header("originator", ORIGINATOR)
+            .header("session_id", &self.session_id)
+    }
+
+    /// Sends a request, refreshing the session and retrying once on 401.
+    async fn send(&self, build: impl Fn(&Credentials) -> RequestBuilder) -> Result<Response, ApiError> {
+        let mut creds = self.auth.credentials(false).await?;
+        let mut retried = false;
+        loop {
+            let resp = build(&creds)
+                .send()
+                .await
+                .map_err(|e| ApiError::Message(format!("Could not reach ChatGPT: {e}")))?;
+            let status = resp.status();
+            if status.is_success() {
+                return Ok(resp);
+            }
+            if status == StatusCode::UNAUTHORIZED {
+                if !retried {
+                    retried = true;
+                    creds = self.auth.credentials(true).await?;
+                    continue;
+                }
+                return Err(ApiError::SignedOut(
+                    "ChatGPT rejected the session. Sign in again.".into(),
+                ));
+            }
+            let body = resp.text().await.unwrap_or_default();
+            return Err(ApiError::Message(describe_http_error(status, &body)));
+        }
+    }
+}
+
+/// Random id grouping this app run's requests, so the backend can reuse its prompt cache.
+fn new_session_id() -> String {
+    random_hex(16)
+}
+
+fn message_item(role: &str, text: &str) -> Value {
+    let kind = if role == "assistant" { "output_text" } else { "input_text" };
+    json!({
+        "type": "message",
+        "role": role,
+        "content": [{ "type": kind, "text": text }],
+    })
+}
+
+fn describe_http_error(status: StatusCode, body: &str) -> String {
+    let detail = serde_json::from_str::<Value>(body).ok().and_then(|v| {
+        sse::message(&v["error"])
+            .or_else(|| v["error"].as_str().map(str::to_owned))
+            .or_else(|| v["detail"].as_str().map(str::to_owned))
+            .or_else(|| sse::message(&v["detail"]))
+    });
+    let detail = detail.unwrap_or_else(|| {
+        let text = body.trim();
+        if text.is_empty() {
+            status.canonical_reason().unwrap_or("Request failed").to_owned()
+        } else {
+            text.chars().take(300).collect()
+        }
+    });
+    format!("{detail} (HTTP {})", status.as_u16())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    use super::*;
+    use crate::auth::tokens_for_tests;
+
+    /// Serves one canned response and hands back the raw request it received.
+    async fn serve_once(
+        status: &'static str,
+        content_type: &'static str,
+        pieces: Vec<&'static str>,
+    ) -> (String, tokio::sync::oneshot::Receiver<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 65536];
+            let mut request = Vec::new();
+            // Read until the full body (per Content-Length) has arrived.
+            loop {
+                let n = sock.read(&mut buf).await.unwrap();
+                request.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&request).to_string();
+                if let Some(split) = text.find("\r\n\r\n") {
+                    let len = text
+                        .lines()
+                        .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap()))
+                        .unwrap_or(0);
+                    if request.len() >= split + 4 + len {
+                        break;
+                    }
+                }
+                if n == 0 {
+                    break;
+                }
+            }
+            let _ = tx.send(String::from_utf8_lossy(&request).to_string());
+            let head = format!("HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nConnection: close\r\n\r\n");
+            sock.write_all(head.as_bytes()).await.unwrap();
+            for p in pieces {
+                sock.write_all(p.as_bytes()).await.unwrap();
+                sock.flush().await.unwrap();
+            }
+        });
+        (format!("http://{addr}"), rx)
+    }
+
+    fn client(base: &str) -> CodexClient {
+        let http = reqwest::Client::new();
+        let auth = AuthStore::in_memory(http.clone(), tokens_for_tests("acct_42"));
+        CodexClient::with_base_url(http, auth, base)
+    }
+
+    #[tokio::test]
+    async fn streams_reply_with_codex_headers_and_body() {
+        let (base, request) = serve_once(
+            "200 OK",
+            "text/event-stream",
+            vec![
+                "event: response.created\ndata: {\"type\":\"response.created\"}\n\n",
+                "data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"Thinking\"}\n\n",
+                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Hel\"}\n\ndata: {\"type\":\"response.output_",
+                "text.delta\",\"delta\":\"lo\"}\n\n",
+                "data: {\"type\":\"response.completed\",\"response\":{}}\n\n",
+            ],
+        )
+        .await;
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let sink = events.clone();
+        client(&base)
+            .stream_chat(
+                ChatRequest {
+                    model: "gpt-test".into(),
+                    effort: Some("low".into()),
+                    history: vec![(Role::User, "hi".into())],
+                },
+                move |e| sink.lock().unwrap().push(e),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(
+            *events.lock().unwrap(),
+            vec![
+                StreamEvent::Reasoning("Thinking".into()),
+                StreamEvent::Text("Hel".into()),
+                StreamEvent::Text("lo".into()),
+                StreamEvent::Completed,
+            ]
+        );
+
+        let raw = request.await.unwrap();
+        let lower = raw.to_ascii_lowercase();
+        assert!(raw.starts_with("POST /responses "), "{raw}");
+        assert!(lower.contains("chatgpt-account-id: acct_42"));
+        assert!(lower.contains("originator: codex_cli_rs"));
+        assert!(lower.contains("authorization: bearer "));
+        let body: Value = serde_json::from_str(&raw[raw.find("\r\n\r\n").unwrap() + 4..]).unwrap();
+        assert_eq!(body["model"], "gpt-test");
+        assert_eq!(body["store"], false);
+        assert_eq!(body["reasoning"]["effort"], "low");
+        assert_eq!(body["input"][0]["role"], "developer");
+        assert_eq!(body["input"][1]["content"][0]["text"], "hi");
+    }
+
+    #[tokio::test]
+    async fn reports_http_errors() {
+        let (base, _) = serve_once(
+            "429 Too Many Requests",
+            "application/json",
+            vec!["{\"error\":{\"type\":\"usage_limit_reached\",\"message\":\"You've hit your usage limit.\"}}"],
+        )
+        .await;
+        let err = client(&base)
+            .stream_chat(
+                ChatRequest { model: "m".into(), effort: None, history: vec![] },
+                |_| {},
+            )
+            .await
+            .unwrap_err();
+        match err {
+            ApiError::Message(msg) => assert_eq!(msg, "You've hit your usage limit. (HTTP 429)"),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn lists_models() {
+        let (base, request) = serve_once(
+            "200 OK",
+            "application/json",
+            vec!["{\"models\":[{\"slug\":\"gpt-x\",\"display_name\":\"GPT X\"}]}"],
+        )
+        .await;
+        let models = client(&base).list_models().await.unwrap();
+        assert_eq!(models[0].display_name, "GPT X");
+        assert!(request.await.unwrap().starts_with("GET /models?client_version="));
+    }
+
+    #[tokio::test]
+    async fn generates_clean_title_with_title_prompt() {
+        let (base, request) = serve_once(
+            "200 OK",
+            "text/event-stream",
+            vec![
+                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"\\\"Rust async\"}\n\n",
+                "data: {\"type\":\"response.output_text.delta\",\"delta\":\" basics.\\\"\"}\n\n",
+                "data: {\"type\":\"response.completed\",\"response\":{}}\n\n",
+            ],
+        )
+        .await;
+        let title = client(&base)
+            .generate_title(TitleRequest {
+                model: "gpt-test".into(),
+                effort: Some("low".into()),
+                user_message: "How does async work in Rust?".into(),
+                reply: "It uses futures.".into(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(title, "Rust async basics");
+
+        let raw = request.await.unwrap();
+        let body: Value = serde_json::from_str(&raw[raw.find("\r\n\r\n").unwrap() + 4..]).unwrap();
+        assert_eq!(body["input"][0]["content"][0]["text"], TITLE_PROMPT);
+        assert_eq!(body["input"][2]["role"], "assistant");
+        assert_eq!(body["reasoning"], json!({ "effort": "low" }));
+    }
+}

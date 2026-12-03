@@ -1,0 +1,215 @@
+//! Runs network work on a tokio runtime and reports back to the UI thread
+//! through a channel, waking egui on every event.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
+
+use eframe::egui;
+use tokio::task::JoinHandle;
+
+use crate::auth::{Account, AuthStore};
+use crate::chats::ChatId;
+use crate::codex::{ApiError, ChatRequest, CodexClient, ModelInfo, StreamEvent, TitleRequest};
+
+pub type TaskId = u64;
+
+pub enum BackendEvent {
+    Stream { id: TaskId, event: StreamEvent },
+    StreamFailed { id: TaskId, error: String },
+    Models(Result<Vec<ModelInfo>, String>),
+    Title { chat_id: ChatId, result: Result<String, String> },
+    LoginUrl { id: TaskId, url: String },
+    LoginFinished { id: TaskId, result: Result<Account, String> },
+    /// The session is no longer valid.
+    SignedOut(String),
+}
+
+#[derive(Clone)]
+struct Emitter {
+    tx: Sender<BackendEvent>,
+    ctx: egui::Context,
+}
+
+impl Emitter {
+    fn send(&self, event: BackendEvent) {
+        let _ = self.tx.send(event);
+        self.ctx.request_repaint();
+    }
+}
+
+struct Task {
+    id: TaskId,
+    handle: JoinHandle<()>,
+}
+
+struct LoginTask {
+    task: Task,
+    cancel: Arc<AtomicBool>,
+}
+
+pub struct Backend {
+    rt: tokio::runtime::Runtime,
+    emitter: Emitter,
+    rx: Receiver<BackendEvent>,
+    auth: AuthStore,
+    client: Arc<CodexClient>,
+    next_id: TaskId,
+    chat: Option<Task>,
+    login: Option<LoginTask>,
+}
+
+impl Backend {
+    pub fn new(ctx: egui::Context) -> Self {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("failed to start the tokio runtime");
+        let http = reqwest::Client::builder()
+            .user_agent(concat!("agent-rs/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .expect("failed to build the HTTP client");
+        let auth = AuthStore::load(http.clone());
+        let client = Arc::new(CodexClient::new(http, auth.clone()));
+        let (tx, rx) = channel();
+        Self {
+            rt,
+            emitter: Emitter { tx, ctx },
+            rx,
+            auth,
+            client,
+            next_id: 1,
+            chat: None,
+            login: None,
+        }
+    }
+
+    pub fn account(&self) -> Option<Account> {
+        self.auth.account()
+    }
+
+    pub fn poll(&self) -> Vec<BackendEvent> {
+        self.rx.try_iter().collect()
+    }
+
+    fn take_id(&mut self) -> TaskId {
+        let id = self.next_id;
+        self.next_id += 1;
+        id
+    }
+
+    // ---- chat ----
+
+    pub fn send_chat(&mut self, request: ChatRequest) {
+        self.stop_chat();
+        let id = self.take_id();
+        let client = self.client.clone();
+        let emit = self.emitter.clone();
+        let handle = self.rt.spawn(async move {
+            let sink = emit.clone();
+            let result = client
+                .stream_chat(request, move |event| sink.send(BackendEvent::Stream { id, event }))
+                .await;
+            match result {
+                Ok(()) => {}
+                Err(ApiError::SignedOut(reason)) => emit.send(BackendEvent::SignedOut(reason)),
+                Err(ApiError::Message(error)) => emit.send(BackendEvent::StreamFailed { id, error }),
+            }
+        });
+        self.chat = Some(Task { id, handle });
+    }
+
+    pub fn is_current_chat(&self, id: TaskId) -> bool {
+        self.chat.as_ref().is_some_and(|t| t.id == id)
+    }
+
+    /// Marks the current chat as finished (it ended on its own).
+    pub fn finish_chat(&mut self) {
+        self.chat = None;
+    }
+
+    /// Cancels the current chat. Returns whether one was running.
+    pub fn stop_chat(&mut self) -> bool {
+        match self.chat.take() {
+            Some(task) => {
+                task.handle.abort();
+                true
+            }
+            None => false,
+        }
+    }
+
+    // ---- models ----
+
+    pub fn fetch_models(&self) {
+        let client = self.client.clone();
+        let emit = self.emitter.clone();
+        self.rt.spawn(async move {
+            match client.list_models().await {
+                Ok(models) => emit.send(BackendEvent::Models(Ok(models))),
+                Err(ApiError::SignedOut(reason)) => emit.send(BackendEvent::SignedOut(reason)),
+                Err(ApiError::Message(e)) => emit.send(BackendEvent::Models(Err(e))),
+            }
+        });
+    }
+
+    /// Generates a title in the background; independent of the streaming chat.
+    pub fn generate_title(&self, chat_id: ChatId, request: TitleRequest) {
+        let client = self.client.clone();
+        let emit = self.emitter.clone();
+        self.rt.spawn(async move {
+            let result = client.generate_title(request).await.map_err(|e| match e {
+                ApiError::SignedOut(msg) | ApiError::Message(msg) => msg,
+            });
+            emit.send(BackendEvent::Title { chat_id, result });
+        });
+    }
+
+    // ---- auth ----
+
+    pub fn start_login(&mut self) {
+        self.cancel_login();
+        let id = self.take_id();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let auth = self.auth.clone();
+        let emit = self.emitter.clone();
+        let flag = cancel.clone();
+        let handle = self.rt.spawn(async move {
+            let url_emit = emit.clone();
+            let result = auth
+                .login(flag, move |url| {
+                    let _ = webbrowser::open(url);
+                    url_emit.send(BackendEvent::LoginUrl { id, url: url.to_owned() });
+                })
+                .await;
+            emit.send(BackendEvent::LoginFinished { id, result });
+        });
+        self.login = Some(LoginTask { task: Task { id, handle }, cancel });
+    }
+
+    pub fn is_current_login(&self, id: TaskId) -> bool {
+        self.login.as_ref().is_some_and(|l| l.task.id == id)
+    }
+
+    pub fn finish_login(&mut self) {
+        self.login = None;
+    }
+
+    pub fn cancel_login(&mut self) {
+        if let Some(login) = self.login.take() {
+            // The flag stops the blocking callback wait, which frees the port.
+            login.cancel.store(true, Ordering::Relaxed);
+            login.task.handle.abort();
+        }
+    }
+
+    pub fn sign_out(&mut self) {
+        self.stop_chat();
+        self.cancel_login();
+        self.rt.block_on(self.auth.sign_out());
+    }
+
+    pub fn open_url(&self, url: &str) {
+        let _ = webbrowser::open(url);
+    }
+}
