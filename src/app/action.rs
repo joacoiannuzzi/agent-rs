@@ -12,6 +12,10 @@ pub enum Action {
     Stop,
     ApproveTool(String),
     DenyTool(String),
+    /// Open the dialog that confirms bypass mode.
+    AskBypassPermissions,
+    SetBypassPermissions(bool),
+    CancelBypassPermissions,
     /// Put text in the composer without sending it.
     Prefill(String),
     SelectModel(String),

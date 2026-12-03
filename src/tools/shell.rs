@@ -23,7 +23,7 @@ pub fn spec() -> Value {
         "type": "function",
         "name": NAME,
         "description": "Runs a shell command on the user's computer and returns its output. \
-    The user approves each command before it runs. Commands run without a terminal or stdin, \
+    The user may need to approve each command before it runs. Commands run without a terminal or stdin, \
     so they must not wait for input, and are stopped when they time out.",
         "strict": false,
         "parameters": {

@@ -64,11 +64,20 @@ impl AgentApp {
                 }
             }
             StreamEvent::Item(item) => {
+                let mut pending = None;
                 if let Some(reply) = self.streaming_reply() {
                     if let Some(run) = tool_run_from(&item) {
+                        if run.state == ToolState::Pending {
+                            pending = Some(run.call_id.clone());
+                        }
                         reply.parts.push(Part::Tool(run));
                     }
                     reply.items.push(item);
+                }
+                if let Some(call_id) = pending
+                    && self.bypass_permissions
+                {
+                    self.run_tool(&call_id, true);
                 }
             }
             StreamEvent::Completed => {
@@ -88,12 +97,40 @@ impl AgentApp {
     }
 
     pub(super) fn approve_tool(&mut self, call_id: &str) {
+        self.run_tool(call_id, false);
+    }
+
+    /// Turns bypass mode on or off. Turning it on also runs commands that are
+    /// already waiting for approval.
+    pub(super) fn set_bypass_permissions(&mut self, on: bool) {
+        self.bypass_permissions = on;
+        if !on {
+            return;
+        }
+        let waiting: Vec<String> = self
+            .streaming_reply()
+            .map(|reply| {
+                reply
+                    .tools()
+                    .filter(|run| run.state == ToolState::Pending)
+                    .map(|run| run.call_id.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        for call_id in waiting {
+            self.run_tool(&call_id, true);
+        }
+    }
+
+    /// Starts a pending command; `auto` marks it as run without asking.
+    fn run_tool(&mut self, call_id: &str, auto: bool) {
         let mut call = None;
         self.update_tool(call_id, |run| {
             if run.state == ToolState::Pending {
                 // Pending calls were parsed when they arrived, so this succeeds.
                 call = ShellCall::parse(&run.arguments).ok();
                 run.state = ToolState::Running;
+                run.auto_approved = auto;
             }
         });
         if let Some(call) = call {
@@ -223,8 +260,15 @@ impl AgentApp {
 
     /// Facts about this machine for the system prompt.
     fn environment(&self) -> String {
+        let approval = if self.bypass_permissions {
+            "off. Commands run as soon as you call the tool, without the user seeing them first, \
+so be careful with anything that changes files or settings"
+        } else {
+            "on. The user sees each command and approves it before it runs"
+        };
         format!(
-            "Environment:\n- Operating system: {}\n- Shell: {}\n- Default working directory: {}",
+            "Environment:\n- Operating system: {}\n- Shell: {}\n- Default working directory: {}\n\
+- Command approval: {approval}.",
             std::env::consts::OS,
             shell::shell_name(),
             self.workdir.display()
@@ -250,6 +294,7 @@ fn tool_run_from(item: &Value) -> Option<ToolRun> {
         output: String::new(),
         exit_code: None,
         result: None,
+        auto_approved: false,
     };
     let invalid = |run: &mut ToolRun, command: String, error: String| {
         run.command = command;

@@ -201,6 +201,14 @@ fn tool_card(ui: &mut egui::Ui, key: Key<'_>, run: &ToolRun) -> Option<Action> {
                 if let Some(dir) = &run.workdir {
                     ui.label(RichText::new(format!("in {dir}")).small().color(muted));
                 }
+                if run.auto_approved {
+                    ui.label(
+                        RichText::new("auto-approved")
+                            .small()
+                            .color(ui.visuals().warn_fg_color),
+                    )
+                    .on_hover_text("Ran without asking because permissions were bypassed.");
+                }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     state_badge(ui, run);
                 });

@@ -37,6 +37,10 @@ pub struct AgentApp {
     rounds: usize,
     /// Where commands run unless the model picks a directory.
     workdir: PathBuf,
+    /// Run commands without asking. Not saved: every launch starts by asking.
+    bypass_permissions: bool,
+    /// The dialog confirming bypass mode is open.
+    confirm_bypass: bool,
     /// Shown in place of a chat that doesn't exist yet.
     blank: Conversation,
     /// Problem saving or loading chats, shown in the sidebar.
@@ -64,6 +68,8 @@ impl AgentApp {
             current: None,
             streaming: None,
             rounds: 0,
+            bypass_permissions: false,
+            confirm_bypass: false,
             workdir: dirs::home_dir().unwrap_or_else(|| PathBuf::from(".")),
             blank: Conversation::default(),
             notice: (!errors.is_empty()).then(|| errors.join("\n")),
@@ -173,6 +179,12 @@ impl AgentApp {
             Action::Stop => self.stop_turn(),
             Action::ApproveTool(call_id) => self.approve_tool(&call_id),
             Action::DenyTool(call_id) => self.deny_tool(&call_id),
+            Action::AskBypassPermissions => self.confirm_bypass = true,
+            Action::SetBypassPermissions(on) => {
+                self.confirm_bypass = false;
+                self.set_bypass_permissions(on);
+            }
+            Action::CancelBypassPermissions => self.confirm_bypass = false,
             Action::Prefill(text) => {
                 self.composer.text = text;
                 self.composer.focus = true;
@@ -259,6 +271,7 @@ impl AgentApp {
                     models: &self.models,
                     settings: &self.settings,
                     can_start_new_chat: self.current.is_some(),
+                    bypass_permissions: self.bypass_permissions,
                 };
                 actions.extend(views::header::show(ui, props));
             });
@@ -308,7 +321,13 @@ impl eframe::App for AgentApp {
         }
 
         let actions = match self.account.clone() {
-            Some(account) => self.chat_ui(ui, &account),
+            Some(account) => {
+                let mut actions = self.chat_ui(ui, &account);
+                if self.confirm_bypass {
+                    actions.extend(views::bypass_dialog::show(ui.ctx()));
+                }
+                actions
+            }
             None => {
                 let mut actions = Vec::new();
                 egui::CentralPanel::default().show(ui, |ui| {

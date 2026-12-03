@@ -1,3 +1,4 @@
+pub mod bypass_dialog;
 pub mod chat;
 pub mod composer;
 pub mod header;

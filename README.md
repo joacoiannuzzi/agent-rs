@@ -79,7 +79,10 @@ src/
 
 The model has one tool, `exec_command`, shaped like the Codex CLI's tool of the same name.
 Each command shows up in the chat with **Run** and **Deny** buttons; nothing runs until you
-click Run. Commands run in your login shell (`$SHELL -lc`), from your home directory unless
+click Run. The **Ask before commands** button in the header turns on bypass mode after a
+confirmation: commands then run as soon as the model asks, are marked *auto-approved*, and
+the model is told approval is off. Bypass lasts until you turn it off or quit; it is never
+saved. Commands run in your login shell (`$SHELL -lc`), from your home directory unless
 the model picks another `workdir`, with no stdin and a 120-second timeout (the model may ask
 for up to 10 minutes). The model sees up to 16 KB of output; longer output keeps its start
 and end. A turn stops after 50 rounds of tool calls. **Stop** ends the turn and kills any

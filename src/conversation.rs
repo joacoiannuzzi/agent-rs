@@ -53,6 +53,9 @@ pub struct ToolRun {
     /// What the model is told about the result, once there is one.
     #[serde(default)]
     pub result: Option<String>,
+    /// Ran without asking because permissions were bypassed.
+    #[serde(default)]
+    pub auto_approved: bool,
 }
 
 impl ToolRun {
@@ -269,6 +272,7 @@ mod tests {
             output: String::new(),
             exit_code: None,
             result: result.map(str::to_owned),
+            auto_approved: false,
         })
     }
 

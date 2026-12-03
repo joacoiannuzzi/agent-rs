@@ -11,6 +11,7 @@ pub struct HeaderProps<'a> {
     pub models: &'a ModelsState,
     pub settings: &'a Settings,
     pub can_start_new_chat: bool,
+    pub bypass_permissions: bool,
 }
 
 pub fn show(ui: &mut egui::Ui, props: HeaderProps<'_>) -> Option<Action> {
@@ -34,6 +35,7 @@ pub fn show(ui: &mut egui::Ui, props: HeaderProps<'_>) -> Option<Action> {
 
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             account_menu(ui, props.account, &mut action);
+            permissions_toggle(ui, props.bypass_permissions, &mut action);
             // The sidebar has its own New chat button.
             if !props.settings.sidebar_open
                 && ui
@@ -94,6 +96,30 @@ fn model_picker(ui: &mut egui::Ui, props: &HeaderProps<'_>, action: &mut Option<
                     });
             }
         }
+    }
+}
+
+/// Shows whether commands need approval; clicking switches modes.
+fn permissions_toggle(ui: &mut egui::Ui, bypass: bool, action: &mut Option<Action>) {
+    let warn = ui.visuals().warn_fg_color;
+    let button = if bypass {
+        egui::Button::new(RichText::new("⚠ Bypass permissions").strong().color(warn))
+            .fill(warn.gamma_multiply(0.15))
+            .stroke(egui::Stroke::new(1.0, warn))
+    } else {
+        egui::Button::new(RichText::new("Ask before commands").color(theme::muted(ui.visuals())))
+    };
+    let hover = if bypass {
+        "Commands run without asking. Click to require approval again."
+    } else {
+        "You approve each command before it runs. Click to bypass."
+    };
+    if ui.add(button).on_hover_text(hover).clicked() {
+        *action = Some(if bypass {
+            Action::SetBypassPermissions(false)
+        } else {
+            Action::AskBypassPermissions
+        });
     }
 }
 
