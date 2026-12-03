@@ -1,5 +1,7 @@
 //! The chat transcript, independent of how it is drawn.
 
+use std::time::{SystemTime, UNIX_EPOCH};
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -139,6 +141,10 @@ pub struct Message {
     #[serde(default)]
     pub items: Vec<Value>,
     pub status: Status,
+    /// When the message was created, in Unix seconds; 0 for messages saved
+    /// before messages had timestamps.
+    #[serde(default)]
+    pub created_at: u64,
     // Chats saved before messages had parts.
     #[serde(default, skip_serializing, rename = "text")]
     legacy_text: String,
@@ -153,6 +159,7 @@ impl Message {
             parts,
             items: Vec::new(),
             status,
+            created_at: now(),
             legacy_text: String::new(),
             legacy_reasoning: String::new(),
         }
@@ -329,6 +336,56 @@ impl Conversation {
         reply.status = status;
     }
 
+    /// Whether the last message is a reply still in progress.
+    pub fn is_streaming(&self) -> bool {
+        self.messages
+            .last()
+            .is_some_and(|m| m.status == Status::Streaming)
+    }
+
+    /// Drops message `index` and every message after it.
+    pub fn truncate(&mut self, index: usize) {
+        self.messages.truncate(index);
+    }
+
+    /// A copy of the messages up to and including `index`, with a reply that
+    /// was still in progress marked as stopped.
+    pub fn clone_up_to(&self, index: usize) -> Conversation {
+        let end = index.saturating_add(1).min(self.messages.len());
+        // A round trip through JSON copies every saved field, whatever it holds.
+        let mut copy = serde_json::to_value(&self.messages[..end])
+            .and_then(serde_json::from_value)
+            .map(|messages| Conversation { messages })
+            .unwrap_or_default();
+        copy.restore();
+        copy
+    }
+
+    /// The user message that reply `index` answers: the closest one before it.
+    pub fn prompt_for(&self, index: usize) -> Option<usize> {
+        self.messages
+            .get(..index)?
+            .iter()
+            .rposition(|m| m.role == Role::User)
+    }
+
+    /// The message index of every place `query` appears in message text,
+    /// ignoring case, in order. Empty for a blank query.
+    pub fn find(&self, query: &str) -> Vec<usize> {
+        let needle = query.to_lowercase();
+        if needle.trim().is_empty() {
+            return Vec::new();
+        }
+        self.messages
+            .iter()
+            .enumerate()
+            .flat_map(|(index, message)| {
+                let count = message.text().to_lowercase().matches(&needle).count();
+                std::iter::repeat_n(index, count)
+            })
+            .collect()
+    }
+
     /// Fixes up a conversation read from disk: old message format, and a turn
     /// that was in progress when the app quit.
     pub fn restore(&mut self) {
@@ -337,6 +394,13 @@ impl Conversation {
         }
         self.finish_reply(Status::Stopped);
     }
+}
+
+/// The current time in Unix seconds.
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 #[cfg(test)]
@@ -434,6 +498,71 @@ mod tests {
                 done: true
             })]
         );
+    }
+
+    /// Finished exchanges: each prompt, answered with `Re: <prompt>`.
+    fn exchange(prompts: &[&str]) -> Conversation {
+        let mut c = Conversation::default();
+        for prompt in prompts {
+            c.push_user((*prompt).into());
+            c.start_reply();
+            c.streaming_reply()
+                .unwrap()
+                .push_text(&format!("Re: {prompt}"));
+            c.finish_reply(Status::Done);
+        }
+        c
+    }
+
+    #[test]
+    fn stamps_new_messages_and_loads_old_ones() {
+        let c = exchange(&["hi"]);
+        assert!(c.messages().iter().all(|m| m.created_at > 1_700_000_000));
+        let json = r#"{"messages":[{"role":"User","parts":[],"status":"Done"}]}"#;
+        let old: Conversation = serde_json::from_str(json).unwrap();
+        assert_eq!(old.messages()[0].created_at, 0);
+    }
+
+    #[test]
+    fn truncates_and_finds_prompts() {
+        let mut c = exchange(&["one", "two", "three"]);
+        assert_eq!(c.prompt_for(5), Some(4));
+        assert_eq!(c.prompt_for(1), Some(0));
+        assert_eq!(c.prompt_for(0), None);
+        assert_eq!(c.prompt_for(99), None);
+        c.truncate(2);
+        assert_eq!(c.messages().len(), 2);
+        assert_eq!(c.messages()[1].text(), "Re: one");
+    }
+
+    #[test]
+    fn clones_up_to_a_message() {
+        let mut c = exchange(&["one", "two"]);
+        c.push_user("three".into());
+        c.start_reply();
+        c.streaming_reply().unwrap().push_text("partial");
+        assert!(c.is_streaming());
+
+        let branch = c.clone_up_to(1);
+        assert_eq!(branch.messages().len(), 2);
+        assert_eq!(branch.messages()[1].text(), "Re: one");
+        assert_eq!(branch.messages()[0].created_at, c.messages()[0].created_at);
+
+        // A copy taken mid-reply doesn't keep streaming; the original does.
+        let whole = c.clone_up_to(usize::MAX);
+        assert_eq!(whole.messages().len(), 6);
+        assert_eq!(whole.messages()[5].status, Status::Stopped);
+        assert_eq!(whole.messages()[5].text(), "partial");
+        assert!(c.is_streaming());
+    }
+
+    #[test]
+    fn finds_text_in_messages() {
+        let c = exchange(&["Rust or rust?", "Go"]);
+        assert_eq!(c.find("RUST"), vec![0, 0, 1, 1]);
+        assert_eq!(c.find("go"), vec![2, 3]);
+        assert!(c.find("python").is_empty());
+        assert!(c.find("  ").is_empty());
     }
 
     #[test]

@@ -5,9 +5,10 @@ edition = "2024"
 
 [dependencies]
 base64 = "0.23.1"
+chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
 dirs = "7.0.0"
 eframe = { version = "0.38.0", features = ["persistence"] }
-egui_commonmark = "0.27.0"
+egui_commonmark = { version = "0.27.0", features = ["better_syntax_highlighting"] }
 futures-util = "0.3.34"
 getrandom = "0.4.3"
 reqwest = { version = "0.13.5", features = ["form", "json", "stream"] }

@@ -33,4 +33,15 @@ pub enum Action {
     ReloadModels,
     /// Light or dark; `None` follows the system.
     SetTheme(Option<eframe::egui::Theme>),
+    // Transcript
+    /// Replace the user message at `index` with `text` and send it again,
+    /// dropping every message after it.
+    EditMessage {
+        index: usize,
+        text: String,
+    },
+    /// Drop the reply at this index (the last message) and send its prompt again.
+    Regenerate(usize),
+    /// Open a new chat holding a copy of the messages up to and including this index.
+    BranchFrom(usize),
 }

@@ -4,6 +4,7 @@ mod action;
 mod agent;
 mod state;
 mod theme;
+mod transcript;
 mod views;
 #[cfg(target_os = "macos")]
 mod window_buttons;
@@ -53,6 +54,8 @@ pub struct AgentApp {
     notice: Option<String>,
     composer: Composer,
     md_cache: CommonMarkCache,
+    /// Find bar, message being edited and scrolling in the chat view.
+    transcript: views::chat::TranscriptState,
 }
 
 impl AgentApp {
@@ -88,6 +91,7 @@ impl AgentApp {
                 focus: true,
             },
             md_cache: CommonMarkCache::default(),
+            transcript: Default::default(),
         }
     }
 
@@ -251,6 +255,9 @@ impl AgentApp {
             Action::SelectEffort(effort) => self.settings.effort = Some(effort),
             Action::ReloadModels => self.reload_models(),
             Action::SetTheme(theme) => self.settings.theme = theme,
+            Action::EditMessage { index, text } => self.edit_message(index, text),
+            Action::Regenerate(index) => self.regenerate(index),
+            Action::BranchFrom(index) => self.branch_from(index),
         }
     }
 
@@ -372,6 +379,7 @@ impl AgentApp {
                     current,
                     conversation,
                     &mut self.md_cache,
+                    &mut self.transcript,
                 ));
                 // Messages fade out as they scroll under the composer.
                 let fade = egui::Rect::from_min_max(
