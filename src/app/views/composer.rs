@@ -15,6 +15,8 @@ use crate::settings::Settings;
 pub struct ComposerProps<'a> {
     /// A reply is streaming; the button becomes Stop.
     pub busy: bool,
+    /// The reply waits on a question; sending answers it.
+    pub answering: bool,
     /// Sending is possible (a model is selected).
     pub ready: bool,
     pub models: &'a ModelsState,
@@ -97,7 +99,7 @@ pub fn show(
                             bottom: pad.round() as i8,
                         }))
                         .desired_rows(1)
-                        .hint_text(placeholder(ui, hint))
+                        .hint_text(placeholder(ui, hint, props.answering))
                         // Tab takes the hint instead of moving focus.
                         .lock_focus(hint.is_some())
                         .desired_width(ui.available_width() - button_size - 8.0)
@@ -119,8 +121,8 @@ pub fn show(
                     } else {
                         let can_send = props.ready
                             && (!composer.text.trim().is_empty() || composer.has_attachments());
-                        let send =
-                            round_button(ui, "↑", button_size, can_send).on_hover_text("Send");
+                        let send = round_button(ui, "↑", button_size, can_send)
+                            .on_hover_text(if props.answering { "Answer" } else { "Send" });
                         if can_send && (send.clicked() || enter) {
                             action = Some(send_action(composer));
                         }
@@ -159,13 +161,16 @@ pub fn show(
 }
 
 /// The dimmed text in the empty box: the hint with its key, or the usual prompt.
-fn placeholder(ui: &egui::Ui, hint: Option<&str>) -> egui::Atoms<'static> {
+fn placeholder(ui: &egui::Ui, hint: Option<&str>, answering: bool) -> egui::Atoms<'static> {
     let muted = theme::muted(ui.visuals());
     match hint {
         Some(text) => (
             RichText::new(text.to_owned()).color(muted),
             RichText::new("Tab").small().color(muted),
         )
+            .into_atoms(),
+        None if answering => RichText::new("Type your answer, or pick an option above")
+            .color(muted)
             .into_atoms(),
         None => RichText::new("Message agent-rs").color(muted).into_atoms(),
     }

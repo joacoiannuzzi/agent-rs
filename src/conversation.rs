@@ -29,6 +29,8 @@ pub enum Status {
 pub enum ToolState {
     /// Waiting for the user to approve it.
     Pending,
+    /// Waiting for the user to answer its question (`ask_user`).
+    Asking,
     Running,
     Finished,
     Denied,
@@ -48,6 +50,10 @@ pub enum ToolKind {
     Patch,
     /// Reads files (`read_files`, `list_dir`, `grep_files`); runs without asking.
     Read,
+    /// Updates the task plan shown above the composer (`update_plan`).
+    Plan,
+    /// Asks the user a question and waits for the answer (`ask_user`).
+    Ask,
 }
 
 /// One tool call the model made, and what came of it.
@@ -82,7 +88,10 @@ pub struct ToolRun {
 
 impl ToolRun {
     pub fn is_open(&self) -> bool {
-        matches!(self.state, ToolState::Pending | ToolState::Running)
+        matches!(
+            self.state,
+            ToolState::Pending | ToolState::Asking | ToolState::Running
+        )
     }
 }
 
@@ -278,6 +287,11 @@ impl Message {
             if let Part::Tool(run) = part
                 && (run.is_open() || run.result.is_none())
             {
+                let reason = if run.state == ToolState::Asking {
+                    crate::tools::ask::NOT_ANSWERED
+                } else {
+                    reason
+                };
                 run.state = ToolState::Cancelled;
                 run.result = Some(reason.to_owned());
             }
@@ -670,5 +684,36 @@ mod tests {
         assert_eq!(reply.tools().next().unwrap().state, ToolState::Cancelled);
         assert_eq!(reply.items.len(), 1);
         assert_eq!(reply.items[0]["type"], "function_call_output");
+    }
+
+    #[test]
+    fn a_waiting_question_holds_the_turn_and_stopping_leaves_it_unanswered() {
+        let mut c = Conversation::default();
+        c.start_reply();
+        let reply = c.streaming_reply().unwrap();
+        reply.parts.push(tool("call_1", ToolState::Asking, None));
+        assert!(reply.has_open_tools());
+        assert_eq!(reply.answer_tools(), 0);
+        c.finish_reply(Status::Stopped);
+        let run = c.messages()[0].tools().next().unwrap();
+        assert_eq!(run.state, ToolState::Cancelled);
+        assert_eq!(run.result.as_deref(), Some(crate::tools::ask::NOT_ANSWERED));
+        assert_eq!(
+            c.messages()[0].items[0]["output"],
+            crate::tools::ask::NOT_ANSWERED
+        );
+    }
+
+    #[test]
+    fn loads_tool_kinds_and_states_from_older_chats() {
+        let json = r#"{"messages":[{"role":"Assistant","status":"Done","parts":[{"Tool":
+            {"call_id":"c","name":"exec_command","arguments":"{}","command":"ls",
+             "workdir":null,"state":"Finished"}}]}]}"#;
+        let c: Conversation = serde_json::from_str(json).unwrap();
+        let run = c.messages()[0].tools().next().unwrap();
+        assert_eq!(
+            (run.kind, &run.state),
+            (ToolKind::Shell, &ToolState::Finished)
+        );
     }
 }

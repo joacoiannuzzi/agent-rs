@@ -94,7 +94,8 @@ fn assistant_text(parts: &[Part]) -> String {
                 let what = match run.kind {
                     ToolKind::Shell => format!("(ran `{}`)", run.command),
                     ToolKind::Patch => format!("(applied a patch)\n{}", run.command.trim_end()),
-                    ToolKind::Read => format!("({})", run.command),
+                    ToolKind::Read | ToolKind::Plan => format!("({})", run.command),
+                    ToolKind::Ask => format!("(asked the user: {})", run.command),
                 };
                 let result = run
                     .result

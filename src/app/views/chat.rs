@@ -23,7 +23,7 @@ use crate::conversation::{
 };
 use crate::tools::patch;
 
-const SUCCESS: Color32 = Color32::from_rgb(110, 170, 110);
+pub(super) const SUCCESS: Color32 = Color32::from_rgb(110, 170, 110);
 
 const FIND_SHORTCUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::F);
 
@@ -593,7 +593,17 @@ fn assistant_parts(
             }
             Part::Tool(run) => {
                 let shortcuts = first_pending == Some(run.call_id.as_str());
-                if let Some(a) = tool_card(ui, key, run, shortcuts) {
+                // Interface tools draw their own cards, unless the call was malformed.
+                let card = match run.kind {
+                    _ if run.state == ToolState::Invalid => tool_card(ui, key, run, shortcuts),
+                    ToolKind::Plan => {
+                        super::plan::card(ui, run);
+                        None
+                    }
+                    ToolKind::Ask => super::question::card(ui, run),
+                    _ => tool_card(ui, key, run, shortcuts),
+                };
+                if let Some(a) = card {
                     action = Some(a);
                 }
             }
@@ -704,6 +714,8 @@ fn tool_card(
                     ToolKind::Shell => "Shell",
                     ToolKind::Patch => "Patch",
                     ToolKind::Read => "Files",
+                    ToolKind::Plan => "Plan",
+                    ToolKind::Ask => "Question",
                 };
                 ui.label(RichText::new(title).small().strong().color(muted));
                 if let Some(dir) = &run.workdir {
@@ -726,7 +738,7 @@ fn tool_card(
             });
             if is_patch {
                 patch_body(ui, key, run);
-            } else if is_read {
+            } else if is_read || run.kind != ToolKind::Shell {
                 ui.add(
                     egui::Label::new(RichText::new(&run.command).monospace())
                         .selectable(true)
@@ -810,7 +822,10 @@ fn tool_card(
                 ToolState::Finished => {
                     ui.label(RichText::new("No output.").small().italics().color(muted));
                 }
-                ToolState::Invalid | ToolState::Denied | ToolState::Cancelled => {}
+                ToolState::Asking
+                | ToolState::Invalid
+                | ToolState::Denied
+                | ToolState::Cancelled => {}
             }
         });
     ui.add_space(4.0);
@@ -855,6 +870,7 @@ fn state_badge(ui: &mut egui::Ui, run: &ToolRun) {
     let error = ui.visuals().error_fg_color;
     let (text, color) = match run.state {
         ToolState::Pending => ("Needs approval".to_owned(), theme::ACCENT),
+        ToolState::Asking => ("Waiting for you".to_owned(), theme::ACCENT),
         ToolState::Running => ("Running".to_owned(), muted),
         ToolState::Finished if run.kind == ToolKind::Patch => match run.exit_code {
             Some(0) => ("Applied".to_owned(), SUCCESS),

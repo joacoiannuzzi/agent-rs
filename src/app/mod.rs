@@ -10,6 +10,7 @@ mod settings_ui;
 mod state;
 mod theme;
 mod transcript;
+mod ui_tools;
 mod views;
 #[cfg(target_os = "macos")]
 mod window_buttons;
@@ -308,6 +309,8 @@ impl AgentApp {
             Action::EditMessage { index, text } => self.edit_message(index, text),
             Action::Regenerate(index) => self.regenerate(index),
             Action::BranchFrom(index) => self.branch_from(index),
+            Action::AnswerQuestion { call_id, answer } => self.answer_question(&call_id, &answer),
+            Action::DismissPlan(id) => self.dismiss_plan(&id),
         }
     }
 
@@ -362,6 +365,7 @@ impl AgentApp {
             actions.push(Action::FocusSearch);
         }
         actions.extend(self.approval_shortcut(ui.ctx()));
+        actions.extend(self.question_shortcut(ui.ctx()));
         if self.escape_stops_reply(ui.ctx()) {
             actions.push(Action::Stop);
         }
@@ -423,8 +427,13 @@ impl AgentApp {
             }))
             .show_separator_line(false)
             .show(ui, |ui| {
+                if let Some(pinned) = self.pinned_plan() {
+                    actions.extend(views::plan::pinned(ui, &pinned));
+                }
+                let answering = self.waiting_question().is_some();
                 let props = views::composer::ComposerProps {
-                    busy: self.is_current_streaming(),
+                    busy: self.is_current_streaming() && !answering,
+                    answering,
                     ready: self.current_model().is_some(),
                     models: &self.models,
                     settings: &self.settings,

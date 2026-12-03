@@ -1,8 +1,11 @@
 //! Tools the model can call.
 
+pub mod ask;
 pub mod files;
 pub mod patch;
+pub mod plan;
 pub mod shell;
+pub mod ui;
 
 use serde_json::{Value, json};
 
@@ -17,6 +20,7 @@ pub fn specs(freeform: bool) -> Vec<Value> {
     let mut specs = vec![shell::spec(), apply_patch];
     specs.extend(files::specs());
     specs.push(web_search_spec());
+    specs.extend(ui::specs());
     specs
 }
 

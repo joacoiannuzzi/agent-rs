@@ -12,8 +12,9 @@ use serde::{Deserialize, Serialize};
 pub use self::export::{ExportFormat, read_export};
 pub use self::groups::{group_by_date, local_day, local_today};
 pub use self::store::ChatStore;
-use crate::conversation::{Conversation, Part, Role, Status, ToolKind};
+use crate::conversation::{Conversation, Part, Role, Status, ToolKind, ToolState};
 use crate::fs_util::random_hex;
+use crate::tools::plan::Plan;
 
 pub type ChatId = String;
 
@@ -42,6 +43,9 @@ pub struct Chat {
     /// Shell commands the user chose to always allow in this chat.
     #[serde(default)]
     pub allowed_commands: Vec<AllowedCommand>,
+    /// The model's latest task plan (`update_plan`), if it made one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<Plan>,
 }
 
 /// A shell command that runs without asking, as long as it is exactly the
@@ -121,7 +125,11 @@ impl Chat {
                         let block = match run.kind {
                             ToolKind::Shell => format!("```sh\n$ {}\n```", run.command),
                             ToolKind::Patch => format!("```diff\n{}\n```", run.command.trim_end()),
-                            ToolKind::Read => format!("> {}", run.command),
+                            ToolKind::Read | ToolKind::Plan => format!("> {}", run.command),
+                            ToolKind::Ask if run.state == ToolState::Finished => {
+                                format!("> Asked: {}\n>\n> Answer: {}", run.command, run.output)
+                            }
+                            ToolKind::Ask => format!("> Asked: {}", run.command),
                         };
                         out.push_str(&block);
                         out.push_str("\n\n");
@@ -185,6 +193,7 @@ impl Chats {
                 conversation: Conversation::default(),
                 workdir: None,
                 allowed_commands: Vec::new(),
+                plan: None,
             },
         );
         id
@@ -391,5 +400,19 @@ mod tests {
         let chat: Chat = serde_json::from_str(json).unwrap();
         assert_eq!(chat.workdir, None);
         assert!(chat.allowed_commands.is_empty());
+        assert_eq!(chat.plan, None);
+    }
+
+    #[test]
+    fn saves_the_plan() {
+        let (store, dir) = temp_store();
+        let (mut chats, _) = Chats::load(Some(store));
+        let id = chats.create("a");
+        let plan = Plan::parse(r#"{"plan":[{"step":"Look","status":"in_progress"}]}"#).unwrap();
+        chats.get_mut(&id).unwrap().plan = Some(plan.clone());
+        chats.save(&id).unwrap();
+        let (reloaded, _) = Chats::load(Some(ChatStore::at(dir.clone())));
+        assert_eq!(reloaded.get(&id).unwrap().plan, Some(plan));
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
