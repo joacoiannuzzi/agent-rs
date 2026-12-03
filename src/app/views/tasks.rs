@@ -89,6 +89,7 @@ fn row(ui: &mut egui::Ui, task: &Task) -> Option<Action> {
     let line = ui.horizontal(|ui| {
         chevron(ui, expanded);
         let kind = match task.kind {
+            TaskKind::Shell if task.interactive => "Terminal",
             TaskKind::Shell => "Shell",
             TaskKind::Agent => "Agent",
         };
@@ -129,8 +130,8 @@ fn row(ui: &mut egui::Ui, task: &Task) -> Option<Action> {
     if toggle.clicked() && action.is_none() {
         expanded = !expanded;
     }
-    if expanded {
-        details(ui, task);
+    if expanded && let Some(a) = details(ui, task) {
+        action = Some(a);
     }
     ui.data_mut(|d| d.insert_temp(expanded_id, expanded));
     action
@@ -165,9 +166,11 @@ fn status(ui: &mut egui::Ui, task: &Task) {
     }
 }
 
-/// The task's folder or prompt, its output or log, and a sub-agent's report.
-fn details(ui: &mut egui::Ui, task: &Task) {
+/// The task's folder or prompt, its output or log, a sub-agent's report, and
+/// a box to type into an interactive command.
+fn details(ui: &mut egui::Ui, task: &Task) -> Option<Action> {
     let muted = theme::muted(ui.visuals());
+    let mut action = None;
     ui.indent(("task-details", &task.id), |ui| {
         match task.kind {
             TaskKind::Shell => {
@@ -243,8 +246,58 @@ fn details(ui: &mut egui::Ui, task: &Task) {
                     );
                 });
         }
+        if task.takes_input() {
+            action = input_line(ui, task);
+        }
     });
     ui.add_space(4.0);
+    action
+}
+
+/// A line to type into an interactive command: Enter or Send sends the text
+/// and a newline; the buttons send Ctrl-C and Ctrl-D.
+fn input_line(ui: &mut egui::Ui, task: &Task) -> Option<Action> {
+    let id = Id::unique(("task-input", &task.id));
+    let field_id = id.with("field");
+    let mut text = ui.data_mut(|d| d.get_temp::<String>(id).unwrap_or_default());
+    let mut action = None;
+    let send = |text: String| Some(Action::SendTaskInput(task.id.clone(), text));
+    // Taken before the field sees it, so the field keeps its focus.
+    let enter = ui.memory(|m| m.has_focus(field_id))
+        && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+    ui.horizontal(|ui| {
+        if ui
+            .small_button("^C")
+            .on_hover_text("Send Ctrl-C (interrupt)")
+            .clicked()
+        {
+            action = send("\u{3}".into());
+        }
+        if ui
+            .small_button("^D")
+            .on_hover_text("Send Ctrl-D (end of input)")
+            .clicked()
+        {
+            action = send("\u{4}".into());
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let button = ui
+                .small_button("Send")
+                .on_hover_text("Type the text and press Enter");
+            if button.clicked() || enter {
+                action = send(format!("{}\n", std::mem::take(&mut text)));
+            }
+            ui.add(
+                egui::TextEdit::singleline(&mut text)
+                    .id(field_id)
+                    .hint_text("Type into the command")
+                    .font(egui::TextStyle::Monospace)
+                    .desired_width(ui.available_width()),
+            );
+        });
+    });
+    ui.data_mut(|d| d.insert_temp(id, text));
+    action
 }
 
 pub(super) fn first_line(text: &str) -> &str {

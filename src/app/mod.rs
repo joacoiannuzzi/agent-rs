@@ -374,6 +374,7 @@ impl AgentApp {
             Action::DismissPlan(id) => self.dismiss_plan(&id),
             Action::StopTask(id) => self.stop_task_by_user(&id),
             Action::DismissTask(id) => self.tasks.dismiss(&id),
+            Action::SendTaskInput(id, text) => self.send_task_input_by_user(&id, &text),
             Action::RefreshSkills => self.refresh_skills(),
             Action::SetSkillEnabled(name, on) => self.set_skill_enabled(name, on),
         }

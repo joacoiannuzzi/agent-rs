@@ -14,6 +14,10 @@ use tokio::process::Command;
 pub const NAME: &str = "exec_command";
 
 const DEFAULT_TIMEOUT_MS: u64 = 120_000;
+/// How long a call that starts or types into an interactive command waits
+/// for its output, by default and at most.
+pub const DEFAULT_YIELD_MS: u64 = 1_000;
+pub const MAX_YIELD_MS: u64 = 30_000;
 const MAX_TIMEOUT_MS: u64 = 600_000;
 /// Output the model sees; longer output keeps its start and end.
 const MODEL_OUTPUT_LIMIT: usize = 16 * 1024;
@@ -56,11 +60,28 @@ pub fn spec(background: bool) -> Value {
         },
     });
     if background {
+        spec["description"] = json!(
+            "Runs a shell command on the user's computer and returns its output. The user may \
+    need to approve each command before it runs. Without `tty`, commands run without a terminal \
+    or stdin, so they must not wait for input, and are stopped when they time out."
+        );
         spec["parameters"]["properties"]["run_in_background"] = json!({
             "type": "boolean",
             "description": "Start the command and return at once with a task id, leaving it \
         running with no time limit (for servers, watchers and long builds). Read its output with \
         task_output and stop it with stop_task. Defaults to false.",
+        });
+        spec["parameters"]["properties"]["tty"] = json!({
+            "type": "boolean",
+            "description": "Run the command in a terminal you can keep typing into, as a \
+        background task: for REPLs, interactive shells, prompts and anything that reads stdin. The \
+        call returns the task id and what the command printed within `yield_time_ms`; send input \
+        and read what follows with write_stdin. Defaults to false.",
+        });
+        spec["parameters"]["properties"]["yield_time_ms"] = json!({
+            "type": "number",
+            "description": "With `tty`: how long to wait for the command's first output before \
+        returning. Defaults to 1000; at most 30000.",
         });
     }
     spec
@@ -76,6 +97,12 @@ pub struct ShellCall {
     /// Keep it running as a background task instead of waiting for it.
     #[serde(default)]
     pub run_in_background: bool,
+    /// Run it in a terminal that takes input, as a background task.
+    #[serde(default)]
+    pub tty: bool,
+    /// With `tty`, how long the call waits for output before returning.
+    #[serde(default)]
+    pub yield_time_ms: Option<f64>,
 }
 
 impl ShellCall {
@@ -96,6 +123,11 @@ impl ShellCall {
             .map_or(DEFAULT_TIMEOUT_MS, |ms| ms as u64)
             .min(MAX_TIMEOUT_MS);
         Duration::from_millis(ms)
+    }
+
+    /// How long a `tty` call waits for output before returning.
+    pub fn yield_time(&self) -> Duration {
+        yield_time(self.yield_time_ms)
     }
 
     /// Where the command runs: `workdir` if given (relative to `default_dir`), else `default_dir`.
@@ -202,14 +234,14 @@ impl ShellCall {
 }
 
 /// Kills a background command's process group when dropped, unless disarmed.
-struct ProcessGroup(Option<u32>);
+pub(super) struct ProcessGroup(Option<u32>);
 
 impl ProcessGroup {
-    fn new(leader: Option<u32>) -> Self {
+    pub(super) fn new(leader: Option<u32>) -> Self {
         Self(leader)
     }
 
-    fn disarm(&mut self) {
+    pub(super) fn disarm(&mut self) {
         self.0 = None;
     }
 }
@@ -391,17 +423,22 @@ impl ShellOutput {
 /// stderr is merged into stdout inside the shell to keep the two in order.
 #[cfg(unix)]
 fn shell_command(cmd: &str) -> Command {
-    let shell = std::env::var("SHELL")
+    let mut command = Command::new(user_shell());
+    command.arg("-lc").arg(format!("exec 2>&1\n{cmd}"));
+    command
+}
+
+/// The user's shell, if it is one commands can run in, else `/bin/sh`.
+#[cfg(unix)]
+pub(super) fn user_shell() -> String {
+    std::env::var("SHELL")
         .ok()
         .filter(|s| {
             ["bash", "zsh", "sh", "ksh", "dash"]
                 .iter()
                 .any(|name| s.ends_with(name))
         })
-        .unwrap_or_else(|| "/bin/sh".to_owned());
-    let mut command = Command::new(shell);
-    command.arg("-lc").arg(format!("exec 2>&1\n{cmd}"));
-    command
+        .unwrap_or_else(|| "/bin/sh".to_owned())
 }
 
 #[cfg(windows)]
@@ -421,6 +458,16 @@ pub fn shell_name() -> String {
         .and_then(|s| s.rsplit('/').next().map(str::to_owned))
         .filter(|s| ["bash", "zsh", "sh", "ksh", "dash"].contains(&s.as_str()))
         .unwrap_or_else(|| "sh".to_owned())
+}
+
+/// How long to wait for an interactive command's output: `ms` if given and
+/// sensible, at most `MAX_YIELD_MS`.
+pub fn yield_time(ms: Option<f64>) -> Duration {
+    let ms = ms
+        .filter(|ms| ms.is_finite() && *ms >= 0.0)
+        .map_or(DEFAULT_YIELD_MS, |ms| ms as u64)
+        .min(MAX_YIELD_MS);
+    Duration::from_millis(ms)
 }
 
 /// `dir` if given (relative to `default_dir`, `~` for home), else `default_dir`.

@@ -60,8 +60,12 @@ pub enum ToolKind {
     Mcp,
     /// Hands a task to a sub-agent (`spawn_agent`); `command` is its title.
     Agent,
-    /// Reads or stops a background task (`task_output`, `stop_task`).
+    /// Reads or stops a background task (`task_output`, `stop_task`, and
+    /// `write_stdin` with nothing to type).
     Task,
+    /// Types into an interactive command (`write_stdin`); `command` shows the
+    /// task and the keys.
+    Input,
 }
 
 /// One tool call the model made, and what came of it.

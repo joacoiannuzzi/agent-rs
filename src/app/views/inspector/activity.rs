@@ -82,6 +82,7 @@ fn task_row(ui: &mut egui::Ui, task: &Task) -> Option<Action> {
         ui.horizontal(|ui| {
             chevron(ui, expanded);
             let kind = match task.kind {
+                TaskKind::Shell if task.interactive => "Terminal",
                 TaskKind::Shell => "Shell",
                 TaskKind::Agent => "Agent",
             };
@@ -401,6 +402,7 @@ fn tool_title(kind: ToolKind) -> &'static str {
         ToolKind::Mcp => "MCP",
         ToolKind::Agent => "Agent",
         ToolKind::Task => "Task",
+        ToolKind::Input => "Input",
     }
 }
 
@@ -463,7 +465,7 @@ fn tool_state(run: &ToolRun) -> (String, Tone) {
         ToolState::Finished
             if matches!(
                 run.kind,
-                ToolKind::Read | ToolKind::Mcp | ToolKind::Agent | ToolKind::Task
+                ToolKind::Read | ToolKind::Mcp | ToolKind::Agent | ToolKind::Task | ToolKind::Input
             ) =>
         {
             match run.exit_code {

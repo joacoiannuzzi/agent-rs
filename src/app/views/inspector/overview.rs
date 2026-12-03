@@ -316,7 +316,7 @@ impl ToolStats {
                     ToolKind::Read => &mut stats.reads,
                     ToolKind::Mcp => &mut stats.mcp,
                     ToolKind::Agent => &mut stats.agents,
-                    ToolKind::Task => &mut stats.tasks,
+                    ToolKind::Task | ToolKind::Input => &mut stats.tasks,
                     ToolKind::Plan => &mut stats.plans,
                     ToolKind::Ask => &mut stats.questions,
                 } += 1;

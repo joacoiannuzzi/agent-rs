@@ -29,6 +29,11 @@ impl AgentApp {
             ToolKind::Patch => (CallKind::Patch, run.command.clone()),
             // MCP tools always go to the classifier, with their arguments.
             ToolKind::Mcp => (CallKind::Tool, run.arguments.clone()),
+            // Typing into a command goes to the classifier with that command.
+            ToolKind::Input => (
+                CallKind::Tool,
+                self.input_for_review(&chat_id, &run.arguments),
+            ),
             ToolKind::Read | ToolKind::Plan | ToolKind::Ask | ToolKind::Agent | ToolKind::Task => {
                 return;
             }

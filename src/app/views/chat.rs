@@ -753,20 +753,30 @@ fn tool_card(
                     ToolKind::Mcp => "MCP",
                     ToolKind::Agent => "Agent",
                     ToolKind::Task => "Task",
+                    ToolKind::Input => "Input",
                 };
                 ui.label(RichText::new(title).small().strong().color(muted));
                 if let Some(dir) = &run.workdir {
                     ui.label(RichText::new(format!("in {dir}")).small().color(muted));
                 }
                 if runs_in_background(run) {
+                    let tty = run.kind == ToolKind::Shell
+                        && crate::tools::shell::ShellCall::parse(&run.arguments)
+                            .is_ok_and(|call| call.tty);
+                    let what = if tty { "terminal" } else { "background" };
                     let label = match &run.task {
-                        Some(id) => format!("background · {id}"),
-                        None => "background".to_owned(),
+                        Some(id) => format!("{what} · {id}"),
+                        None => what.to_owned(),
                     };
                     let hover = match run.kind {
                         ToolKind::Agent => {
                             "Keeps working after the call returns; its report comes back \
                              when it is done. Stop it from the task list above the message box."
+                        }
+                        _ if tty => {
+                            "Runs in a terminal the agent can keep typing into, with no time \
+                             limit. Type into it or stop it from the task list above the \
+                             message box."
                         }
                         _ => {
                             "Keeps running after the call returns, with no time limit. \
@@ -838,6 +848,10 @@ fn tool_card(
                                 "Run it now, and run this tool, with any arguments, \
                                  without asking for the rest of this chat.",
                             ),
+                            ToolKind::Input => Some(
+                                "Send it now, and let the agent type anything into this \
+                                 command without asking while it runs.",
+                            ),
                             ToolKind::Patch
                             | ToolKind::Read
                             | ToolKind::Plan
@@ -858,7 +872,7 @@ fn tool_card(
                         let label = match run.kind {
                             ToolKind::Patch => "Applying…",
                             ToolKind::Agent => "Working…",
-                            ToolKind::Task => "Waiting…",
+                            ToolKind::Task | ToolKind::Input => "Waiting…",
                             _ => "Running…",
                         };
                         ui.label(RichText::new(label).color(muted));
@@ -909,7 +923,7 @@ pub(super) fn runs_in_background(run: &ToolRun) -> bool {
         ToolKind::Shell => {
             run.task.is_some()
                 || crate::tools::shell::ShellCall::parse(&run.arguments)
-                    .is_ok_and(|call| call.run_in_background)
+                    .is_ok_and(|call| call.run_in_background || call.tty)
         }
         ToolKind::Agent => crate::tools::tasks::SpawnCall::parse(&run.arguments)
             .is_ok_and(|call| call.run_in_background),
@@ -969,7 +983,7 @@ fn state_badge(ui: &mut egui::Ui, run: &ToolRun) {
         ToolState::Finished
             if matches!(
                 run.kind,
-                ToolKind::Read | ToolKind::Mcp | ToolKind::Agent | ToolKind::Task
+                ToolKind::Read | ToolKind::Mcp | ToolKind::Agent | ToolKind::Task | ToolKind::Input
             ) =>
         {
             match run.exit_code {

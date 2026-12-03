@@ -1,8 +1,9 @@
 //! Tools for work that runs alongside the chat: `spawn_agent` hands a task to
-//! a sub-agent, `task_output` reads a background task and `stop_task` stops
-//! one. Background shell commands start with `exec_command`'s
-//! `run_in_background`. None of these need approval: a sub-agent's own
-//! commands and patches are checked when it makes them.
+//! a sub-agent, `task_output` reads a background task, `write_stdin` types
+//! into an interactive command and `stop_task` stops a task. Background
+//! shell commands start with `exec_command`'s `run_in_background`, and
+//! interactive ones with its `tty`. Only typing needs approval: a
+//! sub-agent's own commands and patches are checked when it makes them.
 
 use std::time::Duration;
 
@@ -10,12 +11,14 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::conversation::ToolKind;
+use crate::tools::{shell, terminal};
 
 pub const SPAWN: &str = "spawn_agent";
 pub const OUTPUT: &str = "task_output";
 pub const STOP: &str = "stop_task";
+pub const WRITE: &str = "write_stdin";
 
-pub const NAMES: [&str; 3] = [SPAWN, OUTPUT, STOP];
+pub const NAMES: [&str; 4] = [SPAWN, OUTPUT, STOP, WRITE];
 
 /// Longest `task_output` waits for a task to finish.
 const MAX_WAIT_MS: u64 = 600_000;
@@ -25,7 +28,13 @@ pub const GUIDANCE: &str = "- Commands that keep running or take long (dev serve
 long builds or test runs) can run in the background: call `exec_command` with \
 `run_in_background: true` and it returns a task id at once while the command keeps running. \
 Read what it printed with `task_output` and stop it with `stop_task`. When you need a \
-command's result before you can go on, run it normally instead.\n- `spawn_agent` hands a \
+command's result before you can go on, run it normally instead.\n- Programs you need to keep \
+talking to (a REPL, an interactive shell, a debugger, a CLI that prompts, ssh) run with \
+`exec_command` and `tty: true`: it returns a task id with the first output, and `write_stdin` \
+types into it and returns what it prints next. End lines with `\\n` to press Enter; send \
+`\\u0003` for Ctrl-C. Several can run at once, each with its own id, so you can drive several \
+programs side by side. The terminal is plain text, so full-screen programs (editors, `top`) are \
+of little use. Stop them with `stop_task` when you are done.\n- `spawn_agent` hands a \
 self-contained task to a sub-agent with a fresh context, such as research across many files or \
 an independent investigation; call it several times in one round to run several side by side. \
 It sees nothing of this conversation, so the prompt must say everything it needs. It can read \
@@ -36,7 +45,40 @@ ends, a message starting with `<task-notification>` tells you; don't poll for it
 `task_output` with `wait_ms` only when you have nothing else to do until it ends.";
 
 pub fn specs() -> Vec<Value> {
-    vec![spawn_spec(), output_spec(), stop_spec()]
+    vec![spawn_spec(), output_spec(), write_spec(), stop_spec()]
+}
+
+fn write_spec() -> Value {
+    json!({
+        "type": "function",
+        "name": WRITE,
+        "description": "Types into an interactive command started with `exec_command` and \
+    `tty: true`, then waits and returns what it printed since the last read and whether it is \
+    still running. With empty `chars` it only waits and reads.",
+        "strict": false,
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "task_id": {
+                    "type": "string",
+                    "description": "The interactive command's task id, such as `shell-1`.",
+                },
+                "chars": {
+                    "type": "string",
+                    "description": "What to type. `\\n` presses Enter; control keys are \
+    control characters, such as `\\u0003` for Ctrl-C and `\\u0004` for Ctrl-D. Empty to only \
+    read.",
+                },
+                "yield_time_ms": {
+                    "type": "number",
+                    "description": "How long to wait for output before returning, unless the \
+    command ends first. Defaults to 1000; at most 30000.",
+                },
+            },
+            "required": ["task_id"],
+            "additionalProperties": false,
+        },
+    })
 }
 
 fn spawn_spec() -> Value {
@@ -184,6 +226,39 @@ impl StopCall {
     }
 }
 
+/// A `write_stdin` call.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct WriteCall {
+    pub task_id: String,
+    #[serde(default)]
+    pub chars: String,
+    #[serde(default)]
+    pub yield_time_ms: Option<f64>,
+}
+
+impl WriteCall {
+    pub fn parse(arguments: &str) -> Result<Self, String> {
+        let mut call: WriteCall = serde_json::from_str(arguments)
+            .map_err(|e| format!("Invalid arguments for {WRITE}: {e}"))?;
+        call.task_id = checked_id(&call.task_id)?;
+        Ok(call)
+    }
+
+    /// How long to wait for output after typing.
+    pub fn wait(&self) -> Duration {
+        shell::yield_time(self.yield_time_ms)
+    }
+
+    /// What it types, as shown to the user.
+    pub fn describe(&self) -> String {
+        format!(
+            "Type into {}: {}",
+            self.task_id,
+            terminal::visible_input(&self.chars)
+        )
+    }
+}
+
 fn checked_id(id: &str) -> Result<String, String> {
     let id = id.trim().trim_matches('`');
     if id.is_empty() {
@@ -209,6 +284,14 @@ pub fn prepare(name: &str, arguments: &str) -> Result<(ToolKind, String), String
             ToolKind::Task,
             format!("Stop {}", StopCall::parse(arguments)?.task_id),
         )),
+        // Only reading needs no approval.
+        WRITE => {
+            let call = WriteCall::parse(arguments)?;
+            Ok(match call.chars.is_empty() {
+                true => (ToolKind::Task, format!("Read {}", call.task_id)),
+                false => (ToolKind::Input, call.describe()),
+            })
+        }
         _ => Err(format!("`{name}` is not a task tool.")),
     }
 }
@@ -269,6 +352,14 @@ mod tests {
         assert_eq!(
             prepare(STOP, r#"{"task_id":"shell-1"}"#).unwrap(),
             (ToolKind::Task, "Stop shell-1".into())
+        );
+        assert_eq!(
+            prepare(WRITE, r#"{"task_id":"shell-2","chars":"1+1\n"}"#).unwrap(),
+            (ToolKind::Input, "Type into shell-2: 1+1⏎".into())
+        );
+        assert_eq!(
+            prepare(WRITE, r#"{"task_id":"shell-2"}"#).unwrap(),
+            (ToolKind::Task, "Read shell-2".into())
         );
         assert!(prepare("exec_command", "{}").is_err());
     }

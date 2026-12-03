@@ -23,6 +23,7 @@ use crate::tasks::agent::{self as subagent, AgentJob, Update};
 use crate::tools::files::{FileCall, FileOutput};
 use crate::tools::patch::{self, PatchOutput};
 use crate::tools::shell::{ShellCall, ShellOutput};
+use crate::tools::terminal;
 
 pub type TaskId = u64;
 
@@ -154,6 +155,8 @@ pub struct Backend {
     /// Background commands and sub-agents, by task id. They outlive turns;
     /// aborting one kills its processes.
     background: HashMap<String, JoinHandle<()>>,
+    /// Where to send what is typed into each interactive command.
+    inputs: HashMap<String, tokio::sync::mpsc::UnboundedSender<Vec<u8>>>,
 }
 
 impl Backend {
@@ -189,6 +192,7 @@ impl Backend {
             login: None,
             mcp,
             background: HashMap::new(),
+            inputs: HashMap::new(),
         }
     }
 
@@ -350,6 +354,44 @@ impl Backend {
         self.add_background(task_id, handle);
     }
 
+    /// Starts a command in a terminal that takes input from
+    /// `write_task_input`, running until it ends or `stop_task` kills it.
+    pub fn start_interactive_shell(&mut self, task_id: String, call: ShellCall, dir: PathBuf) {
+        let emit = self.emitter.clone();
+        let id = task_id.clone();
+        let (input, input_rx) = tokio::sync::mpsc::unbounded_channel();
+        let handle = self.rt.spawn(async move {
+            let output = terminal::run(&call, &dir, input_rx, |chunk| {
+                emit.send(BackendEvent::TaskOutput {
+                    task_id: id.clone(),
+                    chunk: chunk.to_owned(),
+                })
+            })
+            .await;
+            emit.send(BackendEvent::TaskFinished {
+                task_id: id,
+                outcome: TaskOutcome::Shell(output),
+            });
+        });
+        self.add_background(task_id.clone(), handle);
+        self.inputs.insert(task_id, input);
+    }
+
+    /// Types `bytes` into an interactive command. Fails if it isn't running.
+    pub fn write_task_input(&mut self, task_id: &str, bytes: Vec<u8>) -> Result<(), String> {
+        let running = self
+            .background
+            .get(task_id)
+            .is_some_and(|task| !task.is_finished());
+        match self.inputs.get(task_id) {
+            Some(input) if running && input.send(bytes).is_ok() => Ok(()),
+            Some(_) => Err(format!("Task `{task_id}` is no longer running.")),
+            None => Err(format!(
+                "Task `{task_id}` doesn't take input: only commands started with `tty` do."
+            )),
+        }
+    }
+
     /// Starts a sub-agent; `TaskFinished` brings its report.
     pub fn start_agent(&mut self, task_id: String, job: AgentJob) {
         let client = self.client.clone();
@@ -379,12 +421,15 @@ impl Backend {
 
     fn add_background(&mut self, task_id: String, handle: JoinHandle<()>) {
         self.background.retain(|_, task| !task.is_finished());
+        let background = &self.background;
+        self.inputs.retain(|id, _| background.contains_key(id));
         self.background.insert(task_id, handle);
     }
 
     /// Stops a background task, killing its processes. No `TaskFinished`
     /// follows. Returns whether it was still running.
     pub fn stop_task(&mut self, task_id: &str) -> bool {
+        self.inputs.remove(task_id);
         match self.background.remove(task_id) {
             Some(task) => {
                 let running = !task.is_finished();

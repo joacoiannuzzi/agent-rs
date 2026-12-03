@@ -64,6 +64,10 @@ pub struct Task {
     pub call_id: Option<String>,
     /// Hidden from the task list by the user.
     pub dismissed: bool,
+    /// A command running in a terminal, which takes input (`tty`).
+    pub interactive: bool,
+    /// The user lets the model type into it without asking.
+    pub input_allowed: bool,
     /// Bytes of output ever added, and how many of them the model has read.
     written: usize,
     read: usize,
@@ -81,9 +85,17 @@ impl Task {
         self.ended.unwrap_or_else(Instant::now) - self.started
     }
 
+    /// Whether the model can type into it now.
+    pub fn takes_input(&self) -> bool {
+        self.interactive && self.is_running()
+    }
+
     /// What it is, in a few words: "`npm test`" or "sub-agent “Find the bug”".
     pub fn label(&self) -> String {
         match self.kind {
+            TaskKind::Shell if self.interactive => {
+                format!("interactive command `{}`", one_line(&self.title))
+            }
             TaskKind::Shell => format!("background command `{}`", one_line(&self.title)),
             TaskKind::Agent => format!("sub-agent “{}”", self.title),
         }
@@ -163,6 +175,8 @@ impl Tasks {
             reported: call_id.is_some(),
             call_id,
             dismissed: false,
+            interactive: false,
+            input_allowed: false,
             written: 0,
             read: 0,
         });
@@ -533,6 +547,11 @@ mod tests {
         );
         tasks.finish(&id, TaskStatus::Exited(Some(0)), None);
         assert!(tasks.environment_note("a").is_none());
+        let repl = shell(&mut tasks, "a");
+        tasks.get_mut(&repl).unwrap().interactive = true;
+        let note = tasks.environment_note("a").unwrap();
+        assert!(note.contains("interactive command `npm run dev`"), "{note}");
+        assert!(tasks.get(&repl).unwrap().takes_input());
     }
 
     #[test]

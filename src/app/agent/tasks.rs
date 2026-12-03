@@ -1,6 +1,6 @@
-//! Background tasks in the agent loop: starting background commands and
-//! sub-agents, the `task_output` and `stop_task` tools, and telling the model
-//! when a task ends. A task that ends while its chat is idle starts a turn
+//! Background tasks in the agent loop: starting background and interactive
+//! commands and sub-agents, the `task_output`, `write_stdin` and `stop_task`
+//! tools, and telling the model when a task ends. A task that ends while its chat is idle starts a turn
 //! there with a `<task-notification>` message, so the model can react; news
 //! for a busy chat waits for its turn to end, or goes before the user's next
 //! message.
@@ -11,18 +11,27 @@ use crate::app::AgentApp;
 use crate::backend::TaskOutcome;
 use crate::tasks::agent::AgentJob;
 use crate::tasks::{TaskKind, TaskStatus};
+use std::time::Duration;
+
+use serde_json::json;
+
 use crate::tools::shell::{self, ShellCall};
-use crate::tools::tasks::{self as task_tools, OutputCall, SpawnCall, StopCall};
+use crate::tools::tasks::{self as task_tools, OutputCall, SpawnCall, StopCall, WriteCall};
+use crate::tools::terminal;
 
 /// Turns in a row a chat can start by itself for task news before the user
 /// says something; keeps tasks that end at once from looping without end.
 const MAX_WAKES: u32 = 10;
 
-/// A `task_output` call waiting for a task to end.
+/// A call waiting for a task to end or for time to pass: `task_output`
+/// with `wait_ms`, or a call that started or typed into an interactive
+/// command, waiting for what it prints.
 pub(in crate::app) struct TaskWait {
     call_id: String,
     chat_id: String,
     task_id: String,
+    /// Goes before the task's report in the answer.
+    preface: Option<String>,
 }
 
 impl AgentApp {
@@ -60,6 +69,146 @@ impl AgentApp {
             result,
             format!("Running in the background as {id}."),
         );
+    }
+
+    /// Starts a waiting `exec_command` call with `tty` in a terminal, as a
+    /// background task; the call returns what it prints in its first moments.
+    pub(super) fn start_interactive_shell(
+        &mut self,
+        call_id: &str,
+        call: ShellCall,
+        workdir: &Path,
+    ) {
+        let Some(chat_id) = self.streaming.clone() else {
+            return;
+        };
+        let dir = call.resolve_workdir(workdir);
+        let wait = call.yield_time();
+        let id = self.tasks.start(
+            &chat_id,
+            TaskKind::Shell,
+            call.cmd.clone(),
+            dir.display().to_string(),
+            None,
+        );
+        if let Some(task) = self.tasks.get_mut(&id) {
+            task.interactive = true;
+        }
+        self.backend
+            .start_interactive_shell(id.clone(), call, workdir.to_owned());
+        let preface = format!(
+            "The command is running in a terminal as task `{id}`. Type into it with `{}`, \
+which returns what it prints next; read it with `{}` and stop it with `{}`. A \
+<task-notification> message tells you when it exits.",
+            task_tools::WRITE,
+            task_tools::OUTPUT,
+            task_tools::STOP
+        );
+        self.wait_for_task(call_id, chat_id, id, wait, Some(preface));
+    }
+
+    /// Answers `call_id` with the task's report after `wait`, or as soon as
+    /// the task ends.
+    fn wait_for_task(
+        &mut self,
+        call_id: &str,
+        chat_id: String,
+        task_id: String,
+        wait: Duration,
+        preface: Option<String>,
+    ) {
+        self.update_tool(call_id, |run| run.task = Some(task_id.clone()));
+        let running = self
+            .tasks
+            .in_chat(&chat_id, &task_id)
+            .is_some_and(|task| task.is_running());
+        if !running || wait.is_zero() {
+            return self.answer_task_output(call_id, &chat_id, &task_id, preface.as_deref());
+        }
+        self.task_waits.push(TaskWait {
+            call_id: call_id.to_owned(),
+            chat_id,
+            task_id,
+            preface,
+        });
+        self.backend.wake_after(call_id.to_owned(), wait);
+    }
+
+    /// Runs a `write_stdin` call: types into the interactive command, then
+    /// waits for what it prints.
+    fn write_task_input(&mut self, call_id: &str, chat_id: String, arguments: &str) {
+        let call = match WriteCall::parse(arguments) {
+            Ok(call) => call,
+            Err(error) => return self.finish_task_call(call_id, None, false, error.clone(), error),
+        };
+        let error = match self.tasks.in_chat(&chat_id, &call.task_id) {
+            None => Some(format!("There is no task `{}` in this chat.", call.task_id)),
+            Some(task) if !task.interactive => Some(format!(
+                "Task `{}` doesn't take input: only commands started with `tty: true` do.",
+                call.task_id
+            )),
+            // Typing into a command that ended just reports how it ended.
+            Some(task) if !task.is_running() => None,
+            Some(_) if call.chars.is_empty() => None,
+            Some(_) => self
+                .backend
+                .write_task_input(&call.task_id, terminal::encode_input(&call.chars))
+                .err(),
+        };
+        if let Some(error) = error {
+            return self.finish_task_call(call_id, None, false, error.clone(), error);
+        }
+        self.wait_for_task(call_id, chat_id, call.task_id.clone(), call.wait(), None);
+    }
+
+    /// The user typed into an interactive command from the task list.
+    pub(in crate::app) fn send_task_input_by_user(&mut self, task_id: &str, text: &str) {
+        if self.tasks.get(task_id).is_some_and(|t| t.takes_input()) {
+            let _ = self
+                .backend
+                .write_task_input(task_id, terminal::encode_input(text));
+        }
+    }
+
+    /// A waiting `write_stdin` call as the classifier sees it: the keys and
+    /// the command they go to.
+    pub(super) fn input_for_review(&self, chat_id: &str, arguments: &str) -> String {
+        let Ok(call) = WriteCall::parse(arguments) else {
+            return arguments.to_owned();
+        };
+        let command = self
+            .tasks
+            .in_chat(chat_id, &call.task_id)
+            .map(|task| (task.title.clone(), task.detail.clone()));
+        let (command, folder) = command.unwrap_or_default();
+        json!({
+            "task_id": call.task_id,
+            "typed_into_interactive_command": command,
+            "command_folder": folder,
+            "chars": call.chars,
+        })
+        .to_string()
+    }
+
+    /// Lets the model type into the task a waiting `write_stdin` call names
+    /// without asking, while it runs.
+    pub(super) fn allow_input(&mut self, chat_id: &str, arguments: &str) {
+        if let Ok(call) = WriteCall::parse(arguments)
+            && self.tasks.in_chat(chat_id, &call.task_id).is_some()
+            && let Some(task) = self.tasks.get_mut(&call.task_id)
+        {
+            task.input_allowed = true;
+        }
+    }
+
+    /// Whether the user lets the model type into the task a `write_stdin`
+    /// call names without asking.
+    pub(super) fn input_allowed(&self, chat_id: &str, arguments: &str) -> bool {
+        WriteCall::parse(arguments).is_ok_and(|call| {
+            self.tasks
+                .in_chat(chat_id, &call.task_id)
+                .is_some_and(|task| task.input_allowed)
+        })
     }
 
     /// Starts a sub-agent for a `spawn_agent` call. In the background the call
@@ -112,11 +261,14 @@ impl AgentApp {
         }
     }
 
-    /// Runs `task_output` or `stop_task`.
+    /// Runs `task_output`, `write_stdin` or `stop_task`.
     pub(super) fn run_task_tool(&mut self, call_id: &str, name: &str, arguments: &str) {
         let Some(chat_id) = self.streaming.clone() else {
             return;
         };
+        if name == task_tools::WRITE {
+            return self.write_task_input(call_id, chat_id, arguments);
+        }
         if name == task_tools::STOP {
             let (ok, result) = match StopCall::parse(arguments) {
                 Ok(call) => self.stop_task_for_model(&chat_id, &call.task_id),
@@ -128,22 +280,8 @@ impl AgentApp {
             Ok(call) => call,
             Err(error) => return self.finish_task_call(call_id, None, false, error.clone(), error),
         };
-        let running = self
-            .tasks
-            .in_chat(&chat_id, &call.task_id)
-            .is_some_and(|task| task.is_running());
-        match call.wait() {
-            Some(wait) if running => {
-                self.update_tool(call_id, |run| run.task = Some(call.task_id.clone()));
-                self.task_waits.push(TaskWait {
-                    call_id: call_id.to_owned(),
-                    chat_id,
-                    task_id: call.task_id,
-                });
-                self.backend.wake_after(call_id.to_owned(), wait);
-            }
-            _ => self.answer_task_output(call_id, &chat_id, &call.task_id),
-        }
+        let wait = call.wait().unwrap_or_default();
+        self.wait_for_task(call_id, chat_id, call.task_id, wait, None);
     }
 
     /// Stops a task the model asked to stop. Returns whether it was found,
@@ -270,7 +408,7 @@ impl AgentApp {
             return;
         };
         let wait = self.task_waits.remove(index);
-        self.answer_task_output(&wait.call_id, &wait.chat_id, &wait.task_id);
+        self.answer_wait(&wait);
     }
 
     /// Answers the `task_output` calls waiting for `task_id`, which ended.
@@ -281,16 +419,30 @@ impl AgentApp {
         self.task_waits = waiting;
         let done: Vec<TaskWait> = done;
         for wait in done {
-            self.answer_task_output(&wait.call_id, &wait.chat_id, &wait.task_id);
+            self.answer_wait(&wait);
         }
     }
 
-    fn answer_task_output(&mut self, call_id: &str, chat_id: &str, task_id: &str) {
+    fn answer_wait(&mut self, wait: &TaskWait) {
+        let preface = wait.preface.as_deref();
+        self.answer_task_output(&wait.call_id, &wait.chat_id, &wait.task_id, preface);
+    }
+
+    fn answer_task_output(
+        &mut self,
+        call_id: &str,
+        chat_id: &str,
+        task_id: &str,
+        preface: Option<&str>,
+    ) {
         if self.streaming.as_deref() != Some(chat_id) {
             return;
         }
         let found = self.tasks.in_chat(chat_id, task_id).is_some();
-        let report = self.tasks.report(chat_id, task_id);
+        let mut report = self.tasks.report(chat_id, task_id);
+        if let Some(preface) = preface {
+            report = format!("{preface}\n\n{report}");
+        }
         let task = found.then(|| task_id.to_owned());
         self.finish_task_call(call_id, task, found, report.clone(), report);
     }

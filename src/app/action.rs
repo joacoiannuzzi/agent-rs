@@ -27,6 +27,8 @@ pub enum Action {
     StopTask(String),
     /// Hide an ended task from the task list.
     DismissTask(String),
+    /// Type text into an interactive command: task id, then the text.
+    SendTaskInput(String, String),
     DenyTool(String),
     /// Open the dialog that confirms bypass mode.
     AskBypassPermissions,

@@ -6,6 +6,7 @@ pub mod patch;
 pub mod plan;
 pub mod shell;
 pub mod tasks;
+pub mod terminal;
 pub mod ui;
 
 use serde_json::{Value, json};

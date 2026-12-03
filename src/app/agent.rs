@@ -34,6 +34,7 @@ const MAX_TOOL_ROUNDS: usize = 50;
 const DENIED_COMMAND: &str = "The user declined to run this command.";
 const DENIED_PATCH: &str = "The user declined to apply this patch.";
 const DENIED_MCP: &str = "The user declined to run this tool.";
+const DENIED_INPUT: &str = "The user declined to send this input.";
 
 impl AgentApp {
     pub(super) fn send(&mut self, text: String) {
@@ -160,7 +161,7 @@ impl AgentApp {
                         self.run_tool(&call_id, true)
                     }
                     Some((call_id, kind)) => {
-                        if matches!(kind, ToolKind::Shell | ToolKind::Mcp) {
+                        if matches!(kind, ToolKind::Shell | ToolKind::Mcp | ToolKind::Input) {
                             self.run_allowed_tools();
                         }
                         if self.permission_mode == PermissionMode::Auto {
@@ -193,7 +194,9 @@ impl AgentApp {
 
     /// Runs a waiting shell command, and from now on runs the same command in
     /// the same folder without asking, for the rest of the chat. An MCP tool is
-    /// allowed by name, whatever its arguments. Patches are never allowed this way.
+    /// allowed by name, whatever its arguments, and typing into an interactive
+    /// command is allowed for as long as it runs. Patches are never allowed
+    /// this way.
     pub(super) fn always_allow_tool(&mut self, call_id: &str) {
         let Some(id) = self.streaming.clone() else {
             return;
@@ -203,7 +206,7 @@ impl AgentApp {
             .streaming_reply()
             .and_then(|reply| reply.tool_mut(call_id))
             .filter(|run| {
-                matches!(run.kind, ToolKind::Shell | ToolKind::Mcp)
+                matches!(run.kind, ToolKind::Shell | ToolKind::Mcp | ToolKind::Input)
                     && run.state == ToolState::Pending
             })
             .map(|run| {
@@ -213,7 +216,14 @@ impl AgentApp {
         else {
             return;
         };
-        if let Some(chat) = self.chats.get_mut(&id) {
+        let arguments = self
+            .streaming_reply()
+            .and_then(|reply| reply.tool_mut(call_id))
+            .map(|run| run.arguments.clone())
+            .unwrap_or_default();
+        if kind == ToolKind::Input {
+            self.allow_input(&id, &arguments);
+        } else if let Some(chat) = self.chats.get_mut(&id) {
             match kind {
                 ToolKind::Mcp => chat.allow_tool(&name),
                 _ => chat.allow(&command, &command_dir),
@@ -237,7 +247,7 @@ impl AgentApp {
                 reply
                     .tools()
                     .filter(|run| {
-                        matches!(run.kind, ToolKind::Shell | ToolKind::Mcp)
+                        matches!(run.kind, ToolKind::Shell | ToolKind::Mcp | ToolKind::Input)
                             && run.state == ToolState::Pending
                     })
                     .cloned()
@@ -251,6 +261,7 @@ impl AgentApp {
             .into_iter()
             .filter(|run| match run.kind {
                 ToolKind::Mcp => chat.allows_tool(&run.name),
+                ToolKind::Input => self.input_allowed(&id, &run.arguments),
                 _ => chat.allows(&run.command, &command_dir(run, &dir)),
             })
             .map(|run| run.call_id)
@@ -306,6 +317,7 @@ impl AgentApp {
         match run.kind {
             // Pending calls were checked when they arrived, so parsing succeeds.
             ToolKind::Shell => match ShellCall::parse(&run.arguments) {
+                Ok(call) if call.tty => self.start_interactive_shell(call_id, call, &workdir),
                 Ok(call) if call.run_in_background => {
                     self.start_background_shell(call_id, call, &workdir)
                 }
@@ -328,7 +340,9 @@ impl AgentApp {
             // Interface tools never wait for approval: `ui::open` set them up.
             ToolKind::Plan | ToolKind::Ask => {}
             ToolKind::Agent => self.spawn_agent(call_id, &run.arguments, &workdir),
-            ToolKind::Task => self.run_task_tool(call_id, &run.name, &run.arguments),
+            ToolKind::Task | ToolKind::Input => {
+                self.run_task_tool(call_id, &run.name, &run.arguments)
+            }
             ToolKind::Mcp => {
                 let started =
                     self.backend
@@ -347,6 +361,7 @@ impl AgentApp {
                 let reason = match run.kind {
                     ToolKind::Patch => DENIED_PATCH,
                     ToolKind::Mcp => DENIED_MCP,
+                    ToolKind::Input => DENIED_INPUT,
                     _ => DENIED_COMMAND,
                 };
                 run.result = Some(reason.to_owned());

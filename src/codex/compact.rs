@@ -98,7 +98,7 @@ fn assistant_text(parts: &[Part]) -> String {
                     ToolKind::Ask => format!("(asked the user: {})", run.command),
                     ToolKind::Mcp => format!("(called {} with {})", run.command, run.arguments),
                     ToolKind::Agent => format!("(asked a sub-agent: {})", run.command),
-                    ToolKind::Task => format!("({})", run.command),
+                    ToolKind::Task | ToolKind::Input => format!("({})", run.command),
                 };
                 let result = run
                     .result

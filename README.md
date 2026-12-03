@@ -90,7 +90,8 @@ src/
     plan.rs          update_plan: the model's task checklist
     ask.rs           ask_user: a question with options to pick from
     ui.rs            tools the app answers itself (plan, ask): no approval
-    tasks.rs         spawn_agent, task_output, stop_task: background work, no approval
+    terminal.rs      exec_command with tty: commands in a pseudo-terminal, plain-text output
+    tasks.rs         spawn_agent, task_output, stop_task, write_stdin: background work
   tasks/
     mod.rs           background tasks: status, unread output, news for the model
     agent.rs         sub-agents: their own model loop, calls checked by the approval mode
@@ -163,6 +164,22 @@ such as `shell-3` while the command keeps running with no time limit, in its own
 group. The model reads what it printed since it last looked with `task_output` (optionally
 waiting up to 10 minutes for it to end) and stops it with `stop_task`, which kills the
 command and everything it started.
+
+Programs the model needs to keep talking to (a REPL, an interactive shell, a debugger, a
+CLI that prompts) run with `exec_command` and `tty: true`. The command runs as a background
+task in a pseudo-terminal (`TERM=dumb`, no colors, `cat` as the pager), and the call returns
+its task id with what it printed in its first second (`yield_time_ms`, up to 30 seconds).
+The model then types into it with `write_stdin`: `\n` presses Enter and control characters
+such as `\u0003` send Ctrl-C. Each call returns what the command printed next, or how it
+ended if it exits first. Output reaches the model as plain text, with terminal escapes and
+carriage returns cleaned up, so full-screen programs are of little use. The model can run
+several at once and drive them side by side. Starting one needs approval like any command;
+typing into one needs approval too (the card shows the keys, Enter as ⏎ and Ctrl-C as ^C),
+except in Bypass mode, and in Auto mode the safety check sees the keys and the command they
+go to. **Always allow** on such a card lets the model type into that command without asking
+while it runs. Reading with an empty `write_stdin` needs no approval. You can type into a
+running one yourself: expand it in the task list for a line that sends text and Enter, and
+**^C** and **^D** buttons.
 
 `spawn_agent` hands a self-contained task to a sub-agent: a model loop of its own, with a
 fresh context, the same model and effort, and the chat's folder. The model can start several
