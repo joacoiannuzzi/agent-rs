@@ -77,7 +77,13 @@ src/
     sse.rs           server-sent events decoding
     models.rs        model list parsing
   mcp/
-    mod.rs           McpManager: servers, their status and tools, sign-in, calls
+    mod.rs           events from the runtime, timeouts, what the rest of the app uses
+    server.rs        one configured server: its status, tools and sign-in in progress
+    connect.rs       starting a connection: spawn or reach the server, handshake, hooks
+    manager/mod.rs   McpManager: the servers, reloading and syncing the config, quitting
+    manager/events.rs  applying events: servers starting and closing, tool lists, sign-ins
+    manager/sign_in.rs  signing in to and out of remote servers
+    manager/tools.rs the connected tools: function names, specs, the model's note, calls
     config.rs        mcp.json: the "mcpServers" config file, ${VAR} expansion
     edit.rs          writing mcp.json from settings, keeping what it doesn't cover
     client.rs        JSON-RPC (stdio or HTTP): initialize, tools/list, tools/call
