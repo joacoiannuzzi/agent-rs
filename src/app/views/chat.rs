@@ -73,9 +73,17 @@ pub struct TranscriptState {
     jump: bool,
     /// The chat was scrolled up from the bottom last frame.
     scrolled_up: bool,
+    /// A message to scroll into view on the next frame.
+    reveal: Option<usize>,
 }
 
 impl TranscriptState {
+    /// Scrolls the message at `index` into view.
+    pub fn reveal(&mut self, index: usize) {
+        self.reveal = Some(index);
+        self.jump = false;
+    }
+
     /// Resets per-chat state when the chat changes, and scrolls to the bottom
     /// when a message is sent while scrolled up (at the bottom, the scroll
     /// area follows new messages by itself).
@@ -84,6 +92,7 @@ impl TranscriptState {
         if self.chat.as_deref() != chat_id {
             self.chat = chat_id.map(str::to_owned);
             self.edit = None;
+            self.reveal = None;
             self.find.reset();
         } else if self.scrolled_up
             && count > self.messages
@@ -310,6 +319,10 @@ fn message_block(
     }
     if ctx.current && std::mem::take(&mut state.find.scroll) {
         ui.scroll_to_rect(content, Some(Align::Center));
+    }
+    if state.reveal == Some(ctx.index) {
+        state.reveal = None;
+        ui.scroll_to_rect(content, Some(Align::TOP));
     }
 
     match action_row(ui, message, ctx, top) {

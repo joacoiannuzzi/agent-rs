@@ -57,6 +57,13 @@ pub struct ChatRequest {
     pub environment: String,
 }
 
+impl ChatRequest {
+    /// The system prompt with the environment, sent as the first input item.
+    pub fn developer_prompt(&self) -> String {
+        format!("{SYSTEM_PROMPT}\n\n{}", self.environment)
+    }
+}
+
 pub struct CodexClient {
     http: reqwest::Client,
     auth: AuthStore,
@@ -96,7 +103,7 @@ impl CodexClient {
         request: ChatRequest,
         on_event: impl FnMut(StreamEvent),
     ) -> Result<(), ApiError> {
-        let developer_prompt = format!("{SYSTEM_PROMPT}\n\n{}", request.environment);
+        let developer_prompt = request.developer_prompt();
         let mut body = self.request_body(
             &developer_prompt,
             &request.model,

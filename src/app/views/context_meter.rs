@@ -34,6 +34,8 @@ pub struct ContextMeter {
     pub can_compact: bool,
     /// Why the last compaction failed.
     pub error: Option<String>,
+    /// The context panel is open.
+    pub panel_open: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,9 +86,7 @@ impl ContextMeter {
         if let Some(error) = &self.error {
             lines.push(format!("Compaction failed: {error}"));
         }
-        if self.can_compact {
-            lines.push("Click to compact the conversation.".to_owned());
-        }
+        lines.push("Click to see what fills the context.".to_owned());
         lines.join("\n")
     }
 
@@ -108,8 +108,8 @@ pub fn share(ctx: &egui::Context, meter: Option<ContextMeter>) {
     ctx.data_mut(|d| d.insert_temp(store_id(), meter));
 }
 
-/// The meter: a ring that fills with the context, and a menu to compact the
-/// conversation. Draws nothing when there is no meter to show (no model).
+/// The meter: a ring that fills with the context; clicking it opens or
+/// closes the context panel. Draws nothing when there is no meter to show (no model).
 pub fn show(ui: &mut egui::Ui, action: &mut Option<Action>) {
     let Some(meter) = ui
         .ctx()
@@ -122,8 +122,7 @@ pub fn show(ui: &mut egui::Ui, action: &mut Option<Action>) {
     let (rect, response) = ui.allocate_exact_size(vec2(size, size), Sense::click());
     if ui.is_rect_visible(rect) {
         let p = theme::palette(ui.visuals());
-        let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response));
-        if response.hovered() || open {
+        if response.hovered() || meter.panel_open {
             ui.painter()
                 .rect_filled(rect, egui::CornerRadius::same(8), p.row_hover);
         }
@@ -133,25 +132,13 @@ pub fn show(ui: &mut egui::Ui, action: &mut Option<Action>) {
             paint_ring(ui, rect.center(), 7.0, &meter);
         }
     }
-    let response = response
+    if response
         .on_hover_text(meter.tooltip())
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
-    egui::Popup::menu(&response)
-        .align(egui::RectAlign::TOP_END)
-        .show(|ui| {
-            ui.set_min_width(220.0);
-            ui.add_enabled_ui(meter.can_compact, |ui| {
-                if theme::menu_item(ui, None, "Compact conversation", false).clicked() {
-                    *action = Some(Action::CompactConversation);
-                }
-            })
-            .response
-            .on_disabled_hover_text(if meter.compacting {
-                "Already summarizing."
-            } else {
-                "Nothing to compact yet, or a reply is in progress."
-            });
-        });
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
+    {
+        *action = Some(Action::ToggleContextPanel);
+    }
 }
 
 /// A faint full circle with an arc over it, clockwise from the top, for the used share.
@@ -314,7 +301,10 @@ mod tests {
             window: 272_000,
             ..Default::default()
         };
-        assert_eq!(meter.tooltip(), "42k / 272k tokens (15%)");
+        assert_eq!(
+            meter.tooltip(),
+            "42k / 272k tokens (15%)\nClick to see what fills the context."
+        );
         assert!((meter.fraction().unwrap() - 0.154).abs() < 0.001);
 
         let over = ContextMeter {
@@ -336,7 +326,7 @@ mod tests {
         assert!(
             unknown
                 .tooltip()
-                .ends_with("Click to compact the conversation.")
+                .ends_with("Click to see what fills the context.")
         );
     }
 

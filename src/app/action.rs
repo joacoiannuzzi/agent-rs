@@ -54,6 +54,10 @@ pub enum Action {
     // Context
     /// Summarize the open chat so far, so the summary replaces it in the model's context.
     CompactConversation,
+    /// Open or close the panel showing what fills the context.
+    ToggleContextPanel,
+    /// Scroll the open chat to the message at this index.
+    ShowMessage(usize),
 
     // Workspace & tools
     /// Pick the open chat's folder with the system folder picker.
