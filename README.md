@@ -44,6 +44,9 @@ git config core.hooksPath .githooks
 
 Skip it for a single commit with `git commit --no-verify`.
 
+GitHub Actions runs the same script on pushes to `main` and on pull requests
+(`.github/workflows/check.yml`, on macOS so no extra system libraries are needed).
+
 ## Layout
 
 ```
