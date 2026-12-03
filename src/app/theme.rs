@@ -427,6 +427,7 @@ pub fn paint_icon(ui: &Ui, icon: Icon, c: Pos2, size: f32, color: Color32) {
 }
 
 /// A full-width row in a popup menu: optional icon, label, and a check when `selected`.
+/// Clicking it closes the menu.
 pub fn menu_item(ui: &mut Ui, icon: Option<Icon>, label: &str, selected: bool) -> Response {
     ui.spacing_mut().item_spacing.y = 2.0;
     let galley = egui::WidgetText::from(label).into_galley(
@@ -440,6 +441,11 @@ pub fn menu_item(ui: &mut Ui, icon: Option<Icon>, label: &str, selected: bool) -
     // a menu's available width is unbounded while it sizes itself.
     let width = (galley.size().x + icon_space + 44.0).max(ui.min_rect().width());
     let (rect, response) = ui.allocate_exact_size(vec2(width, 30.0), Sense::click());
+    // Close here rather than relying on the menu's close-on-click, which only
+    // sees pointer clicks and misses keyboard and accessibility activation.
+    if response.clicked() {
+        ui.close();
+    }
     if ui.is_rect_visible(rect) {
         let p = palette(ui.visuals());
         if response.hovered() {

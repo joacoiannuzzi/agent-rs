@@ -219,15 +219,12 @@ pub fn chat_menu(ui: &mut egui::Ui, chat: &Chat, action: &mut Option<Action>) {
     let pin_label = if chat.pinned { "Unpin" } else { "Pin" };
     if theme::menu_item(ui, Some(Icon::Pin), pin_label, false).clicked() {
         *action = Some(Action::SetPinned(id.clone(), !chat.pinned));
-        ui.close();
     }
     if theme::menu_item(ui, Some(Icon::Pencil), "Rename", false).clicked() {
         *action = Some(Action::AskRenameChat(id.clone()));
-        ui.close();
     }
     if theme::menu_item(ui, Some(Icon::Copy), "Copy as Markdown", false).clicked() {
         ui.ctx().copy_text(chat.to_markdown());
-        ui.close();
     }
     for (format, label) in [
         (ExportFormat::Markdown, "Export as Markdown…"),
@@ -235,13 +232,11 @@ pub fn chat_menu(ui: &mut egui::Ui, chat: &Chat, action: &mut Option<Action>) {
     ] {
         if theme::menu_item(ui, None, label, false).clicked() {
             *action = Some(Action::ExportChat(id.clone(), format));
-            ui.close();
         }
     }
     ui.separator();
     if theme::menu_item(ui, Some(Icon::Trash), "Delete", false).clicked() {
         *action = Some(Action::AskDeleteChat(id.clone()));
-        ui.close();
     }
 }
 
@@ -390,11 +385,9 @@ pub fn account_menu(ui: &mut egui::Ui, account: &Account, action: &mut Option<Ac
     let settings = format!("Settings ({})", settings_shortcut_label());
     if theme::menu_item(ui, None, &settings, false).clicked() {
         *action = Some(Action::OpenSettings);
-        ui.close();
     }
     if theme::menu_item(ui, None, "Import chat…", false).clicked() {
         *action = Some(Action::ImportChat);
-        ui.close();
     }
     ui.separator();
     if theme::menu_item(ui, None, "Sign out", false).clicked() {

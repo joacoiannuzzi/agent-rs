@@ -8,7 +8,8 @@ mod time;
 use eframe::egui::text::LayoutJob;
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, FontId, Id, Key, KeyboardShortcut, Layout, Margin,
-    Modifiers, Order, Rect, RichText, Sense, Stroke, StrokeKind, TextFormat, UiBuilder, pos2, vec2,
+    Modifiers, Order, Rect, RichText, Sense, Stroke, StrokeKind, TextFormat, TextStyle,
+    TextWrapMode, UiBuilder, pos2, vec2,
 };
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 
@@ -154,6 +155,11 @@ pub fn show(
     let current = state.find.current_message(&matches);
     let query = state.find.active_query().map(str::to_owned);
     let busy = conversation.is_streaming();
+    let top_space = if state.find.open {
+        find::CLEARANCE
+    } else {
+        16.0
+    };
 
     let mut action = None;
     let output = egui::ScrollArea::vertical()
@@ -165,7 +171,7 @@ pub fn show(
             let styles = &mut ui.style_mut().text_styles;
             styles.insert(egui::TextStyle::Body, FontId::proportional(16.0));
             styles.insert(egui::TextStyle::Monospace, FontId::monospace(14.0));
-            ui.add_space(16.0);
+            ui.add_space(top_space);
             centered_column(ui, |ui| {
                 if conversation.is_empty() {
                     action = empty_state(ui);
@@ -427,7 +433,10 @@ fn edit_box(ui: &mut egui::Ui, edit: &mut Edit, ctx: &MessageCtx<'_>) -> Option<
                 response.request_focus();
             }
             ui.add_space(4.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            // A row of button height: a bare `with_layout` here would take all
+            // the height left in the chat.
+            let row = vec2(ui.available_width(), ui.spacing().interact_size.y);
+            ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
                 let send = ui.add_enabled(can_send, theme::primary_button(ui, "Send"));
                 if can_send && (send.clicked() || enter) {
                     outcome = Some(EditOutcome::Send(edit.text.clone()));
@@ -469,13 +478,28 @@ fn user_message(ui: &mut egui::Ui, message: &Message, query: Option<&str>) -> Re
     let max_width = ui.available_width() * 0.8;
     let text = message.text();
     let ranges = query.map_or_else(Vec::new, |q| find::match_ranges(&text, q));
+    // The bubble hugs its widest line. Its content is left-aligned inside a
+    // right-aligned bubble, so the width has to be known before laying it out.
+    let measure = |ui: &egui::Ui, line: String| {
+        egui::WidgetText::from(line)
+            .into_galley(ui, Some(TextWrapMode::Wrap), max_width, TextStyle::Body)
+            .size()
+            .x
+    };
+    let width = message
+        .attachments
+        .iter()
+        .map(|a| measure(ui, super::attachments::chip_label(a)))
+        .fold(measure(ui, text.clone()), f32::max)
+        .ceil()
+        .min(max_width);
     ui.with_layout(Layout::top_down(Align::Max), |ui| {
         egui::Frame::new()
             .fill(theme::user_bubble(ui.visuals()))
             .corner_radius(CornerRadius::same(18))
             .inner_margin(Margin::symmetric(16, 11))
             .show(ui, |ui| {
-                ui.set_max_width(max_width);
+                ui.set_width(width);
                 ui.with_layout(Layout::top_down(Align::Min), |ui| {
                     super::attachments::message_chips(ui, &message.attachments);
                     let label = if ranges.is_empty() {

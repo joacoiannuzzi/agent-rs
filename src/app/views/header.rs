@@ -255,7 +255,6 @@ fn theme_picker(ui: &mut egui::Ui, current: Option<Theme>, action: &mut Option<A
             ] {
                 if theme::menu_item(ui, Some(icon), label, choice == current).clicked() {
                     *action = Some(Action::SetTheme(choice));
-                    ui.close();
                 }
             }
         });

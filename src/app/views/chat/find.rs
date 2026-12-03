@@ -81,6 +81,10 @@ impl Find {
     }
 }
 
+/// Space to leave above the first message while the bar is open, so the bar
+/// (10 points below the chat's top, about 32 tall) does not cover it.
+pub const CLEARANCE: f32 = 52.0;
+
 /// Handles find keys and draws the bar with its top right corner at `anchor`.
 /// `total` is the number of matches.
 pub fn bar(ui: &Ui, find: &mut Find, total: usize, anchor: Pos2) {

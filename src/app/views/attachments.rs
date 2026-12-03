@@ -132,6 +132,11 @@ fn icon(attachment: &Attachment) -> &'static str {
     }
 }
 
+/// The text of an attachment chip under a sent message.
+pub fn chip_label(attachment: &Attachment) -> String {
+    format!("📎 {}", attachment.name)
+}
+
 /// The files attached to a sent message, one "📎 name" line each.
 pub fn message_chips(ui: &mut egui::Ui, attachments: &[Attachment]) {
     if attachments.is_empty() {
@@ -139,7 +144,7 @@ pub fn message_chips(ui: &mut egui::Ui, attachments: &[Attachment]) {
     }
     let muted = theme::muted(ui.visuals());
     for attachment in attachments {
-        let response = ui.label(RichText::new(format!("📎 {}", attachment.name)).color(muted));
+        let response = ui.label(RichText::new(chip_label(attachment)).color(muted));
         if let Some(path) = &attachment.path {
             response.on_hover_text(path);
         }

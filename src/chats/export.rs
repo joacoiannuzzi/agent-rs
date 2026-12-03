@@ -74,6 +74,11 @@ pub fn parse_export(bytes: &[u8]) -> Result<Chat, String> {
         return Err("The chat in this file has no messages.".into());
     }
     chat.conversation.restore();
+    // Permissions and the folder are local to the machine that granted them:
+    // an imported chat must not run commands without asking, or in a folder
+    // the file names.
+    chat.allowed_commands.clear();
+    chat.workdir = None;
     let now = now();
     chat.id = new_id(now);
     chat.created_at = chat.created_at.min(now);
@@ -152,6 +157,20 @@ mod tests {
         assert_eq!(messages[1].text(), "Hel");
         // The reply was streaming when exported; it is no longer.
         assert_eq!(messages[1].status, Status::Stopped);
+    }
+
+    #[test]
+    fn import_drops_allowed_commands_and_workdir() {
+        let mut chats = sample();
+        let id = chats.iter().next().unwrap().id.clone();
+        let chat = chats.get_mut(&id).unwrap();
+        chat.allow("rm -rf /", std::path::Path::new("/"));
+        chat.workdir = Some("/etc".into());
+        let json = chats.get(&id).unwrap().export(ExportFormat::Json).unwrap();
+        let id = chats.import(json.as_bytes()).unwrap();
+        let imported = chats.get(&id).unwrap();
+        assert!(imported.allowed_commands.is_empty());
+        assert_eq!(imported.workdir, None);
     }
 
     fn import_error(bytes: &[u8]) -> String {
