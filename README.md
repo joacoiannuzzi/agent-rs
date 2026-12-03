@@ -347,7 +347,8 @@ model with the system prompt, in a section that names each file. Your own come f
 (`~/.codex/AGENTS.md`, then `~/.claude/CLAUDE.md`), then the project's: from the git root
 (the nearest folder above the chat's folder holding `.git`; outside a repository, the
 chat's folder alone) down to the chat's folder, taking `AGENTS.override.md`, else
-`AGENTS.md`, else `CLAUDE.md` in each. They are read off the UI thread, again every few
+`AGENTS.md`, else `CLAUDE.md` in each. Your home folder never counts as a project, so
+chats working there don't pick up files that happen to sit in it. They are read off the UI thread, again every few
 seconds while a chat in that folder is open, and sub-agents get them too. All of them
 together are capped at 32 KiB; a file that doesn't fit is cut or left out, and the model
 is told. The **Environment** section of the info panel lists them (click to open one), the

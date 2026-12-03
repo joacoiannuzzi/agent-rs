@@ -129,7 +129,15 @@ pub fn discover(home: Option<&Path>, workdir: &Path, max_bytes: usize) -> Projec
             candidates.push((claude, Scope::User));
         }
     }
+    // The home folder isn't a project: chats without a folder of their own work
+    // there, and files in it are often unrelated notes (user-level files live
+    // in ~/.codex and ~/.claude).
+    let home_dir = home.map(|home| fs::canonicalize(home).unwrap_or_else(|_| home.to_owned()));
     for dir in project_dirs(workdir) {
+        let canonical = fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
+        if home_dir.as_ref() == Some(&canonical) {
+            continue;
+        }
         if let Some(path) = first_file(&dir, &PROJECT_NAMES) {
             candidates.push((path, Scope::Project));
         }
@@ -313,6 +321,18 @@ mod tests {
         // Working in ~/.codex itself finds its AGENTS.md once.
         let docs = discover(Some(&home), &home.join(".codex"), MAX_BYTES);
         assert_eq!(paths(&docs), [home.join(".codex/AGENTS.md")]);
+    }
+
+    #[test]
+    fn the_home_folder_is_not_a_project() {
+        let base = temp_dir();
+        let home = base.join("home");
+        write(&home.join("AGENTS.md"), "notes, not project rules");
+        write(&home.join("code/AGENTS.md"), "project");
+        assert!(discover(Some(&home), &home, MAX_BYTES).files.is_empty());
+        // A folder under home that isn't in a repo still finds its own file.
+        let docs = discover(Some(&home), &home.join("code"), MAX_BYTES);
+        assert_eq!(paths(&docs), [home.join("code/AGENTS.md")]);
     }
 
     #[test]
