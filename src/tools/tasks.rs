@@ -10,7 +10,9 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::codex::ModelInfo;
 use crate::conversation::ToolKind;
+use crate::tasks::agent::{DEFAULT_ROUNDS, MAX_ROUNDS};
 use crate::tools::{shell, terminal};
 
 pub const SPAWN: &str = "spawn_agent";
@@ -38,8 +40,11 @@ of little use. Stop them with `stop_task` when you are done.\n- `spawn_agent` ha
 self-contained task to a sub-agent with a fresh context, such as research across many files or \
 an independent investigation; call it several times in one round to run several side by side. \
 It sees nothing of this conversation, so the prompt must say everything it needs. It can read \
-files and search the web, and run commands or edit files only when they would run without \
-asking. Its final report is all you see of its work. With `run_in_background: true` it returns \
+files, search the web and load skills, and run commands, edit files or call MCP tools only when \
+they would run without asking. Its final report is all you see of its work. It runs on this \
+chat's model unless you pick another with `model`: a smaller, faster model suits simple, \
+well-defined work (finding files, gathering facts, summarizing), while work that needs careful \
+reasoning (debugging, design, tricky edits) is better left on the chat's model. With `run_in_background: true` it returns \
 at once and you keep working; otherwise the call returns the report.\n- When a background task \
 ends, a message starting with `<task-notification>` tells you; don't poll for it. Use \
 `task_output` with `wait_ms` only when you have nothing else to do until it ends.";
@@ -107,6 +112,23 @@ fn spawn_spec() -> Value {
                     "description": "Return at once with a task id instead of waiting for the \
     report; a <task-notification> message brings the report when it is done. Defaults to false.",
                 },
+                "model": {
+                    "type": "string",
+                    "description": "The model it runs on; leave it out for this chat's model. \
+    Pick a smaller, faster and cheaper one (names with mini or nano) for simple, well-defined \
+    work such as finding files, gathering facts or summarizing; keep the chat's model for work \
+    that needs careful reasoning.",
+                },
+                "effort": {
+                    "type": "string",
+                    "description": "Reasoning effort, one the model takes (listed with each \
+    model). Leave it out for this chat's setting, or the model's default. Lower is faster.",
+                },
+                "max_rounds": {
+                    "type": "number",
+                    "description": "Rounds of tool calls it gets before it must report. \
+    Defaults to 40; at most 100. Raise it for long tasks.",
+                },
             },
             "required": ["description", "prompt"],
             "additionalProperties": false,
@@ -170,6 +192,13 @@ pub struct SpawnCall {
     pub prompt: String,
     #[serde(default)]
     pub run_in_background: bool,
+    /// A model slug from the app's model list; `None` for the chat's model.
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
+    #[serde(default)]
+    pub max_rounds: Option<f64>,
 }
 
 impl SpawnCall {
@@ -183,8 +212,120 @@ impl SpawnCall {
         if call.description.is_empty() {
             call.description = first_words(&call.prompt, 6);
         }
+        call.model = non_empty(call.model.take());
+        call.effort = non_empty(call.effort.take());
+        if call.max_rounds.is_some_and(|n| n.is_nan() || n < 1.0) {
+            return Err("`max_rounds` must be at least 1.".into());
+        }
         Ok(call)
     }
+
+    /// Rounds of tool calls the sub-agent gets: as asked, at most `MAX_ROUNDS`.
+    pub fn rounds(&self) -> usize {
+        self.max_rounds
+            .map_or(DEFAULT_ROUNDS, |n| (n as usize).min(MAX_ROUNDS))
+    }
+
+    /// The line on its card: the title, and the model and effort it asked for.
+    fn card_line(&self) -> String {
+        match (&self.model, &self.effort) {
+            (Some(model), Some(effort)) => {
+                format!("{} ({model}, {effort} effort)", self.description)
+            }
+            (Some(model), None) => format!("{} ({model})", self.description),
+            (None, Some(effort)) => format!("{} ({effort} effort)", self.description),
+            (None, None) => self.description.clone(),
+        }
+    }
+}
+
+fn non_empty(text: Option<String>) -> Option<String> {
+    text.map(|t| t.trim().to_owned()).filter(|t| !t.is_empty())
+}
+
+/// The model and effort a sub-agent runs with: those the call names, checked
+/// against the app's model list, or else the chat's model with `effort`
+/// (the chat's effort setting). The error lists what is valid.
+pub fn pick_model<'a>(
+    call: &SpawnCall,
+    models: &'a [ModelInfo],
+    current: &'a ModelInfo,
+    effort: Option<&str>,
+) -> Result<(&'a ModelInfo, Option<String>), String> {
+    let model = match call.model.as_deref() {
+        None => current,
+        Some(name) => models
+            .iter()
+            .find(|m| {
+                m.slug.eq_ignore_ascii_case(name) || m.display_name.eq_ignore_ascii_case(name)
+            })
+            .ok_or_else(|| {
+                let slugs: Vec<&str> = models.iter().map(|m| m.slug.as_str()).collect();
+                format!(
+                    "Unknown model `{name}`. Sub-agents can use: {}.",
+                    slugs.join(", ")
+                )
+            })?,
+    };
+    let effort = match call.effort.as_deref() {
+        Some(wanted) => {
+            let found = model
+                .efforts
+                .iter()
+                .find(|e| e.eq_ignore_ascii_case(wanted));
+            match found {
+                Some(effort) => Some(effort.clone()),
+                None if model.efforts.is_empty() => {
+                    return Err(format!(
+                        "`{}` has no effort setting; leave `effort` out.",
+                        model.slug
+                    ));
+                }
+                None => {
+                    return Err(format!(
+                        "`{}` doesn't take effort `{wanted}`. It takes: {}.",
+                        model.slug,
+                        model.efforts.join(", ")
+                    ));
+                }
+            }
+        }
+        None if model.slug == current.slug => effort.map(str::to_owned),
+        None => model.effort_or_default(effort),
+    };
+    Ok((model, effort))
+}
+
+/// Lists the models a sub-agent can use in `spawn_agent`'s definition among
+/// `tools`; `current` is the chat's model.
+pub fn offer_models(tools: &mut [Value], models: &[ModelInfo], current: &str) {
+    let Some(model) = tools
+        .iter_mut()
+        .find(|spec| spec["name"] == SPAWN)
+        .map(|spec| &mut spec["parameters"]["properties"]["model"])
+    else {
+        return;
+    };
+    if models.is_empty() {
+        return;
+    }
+    let lines: Vec<String> = models
+        .iter()
+        .map(|m| {
+            let mut line = format!("`{}` ({}", m.slug, m.display_name);
+            if !m.efforts.is_empty() {
+                line.push_str(&format!("; effort: {}", m.efforts.join(", ")));
+            }
+            if m.slug == current {
+                line.push_str("; the chat's model");
+            }
+            line.push(')');
+            line
+        })
+        .collect();
+    let description = model["description"].as_str().unwrap_or_default().to_owned();
+    model["description"] = json!(format!("{description} Models: {}.", lines.join(", ")));
+    model["enum"] = json!(models.iter().map(|m| &m.slug).collect::<Vec<_>>());
 }
 
 /// A `task_output` call.
@@ -271,7 +412,7 @@ fn checked_id(id: &str) -> Result<String, String> {
 /// describes it on its card.
 pub fn prepare(name: &str, arguments: &str) -> Result<(ToolKind, String), String> {
     match name {
-        SPAWN => Ok((ToolKind::Agent, SpawnCall::parse(arguments)?.description)),
+        SPAWN => Ok((ToolKind::Agent, SpawnCall::parse(arguments)?.card_line())),
         OUTPUT => {
             let call = OutputCall::parse(arguments)?;
             let line = match call.wait() {
@@ -324,6 +465,95 @@ mod tests {
         assert!(!call.run_in_background);
         assert!(SpawnCall::parse(r#"{"prompt":"  "}"#).is_err());
         assert!(SpawnCall::parse("nope").is_err());
+        assert_eq!((call.model.clone(), call.rounds()), (None, DEFAULT_ROUNDS));
+    }
+
+    #[test]
+    fn parses_round_limits() {
+        let rounds = |n: &str| {
+            SpawnCall::parse(&format!(r#"{{"prompt":"p","max_rounds":{n}}}"#)).map(|c| c.rounds())
+        };
+        assert_eq!(rounds("60"), Ok(60));
+        assert_eq!(rounds("1"), Ok(1));
+        // More than the cap gets the cap.
+        assert_eq!(rounds("1000"), Ok(MAX_ROUNDS));
+        assert!(rounds("0").is_err());
+        assert!(rounds("-3").is_err());
+    }
+
+    fn model(slug: &str, efforts: &[&str]) -> ModelInfo {
+        ModelInfo {
+            slug: slug.into(),
+            display_name: slug.to_uppercase(),
+            efforts: efforts.iter().map(|e| (*e).to_owned()).collect(),
+            default_effort: efforts.first().map(|e| (*e).to_owned()),
+            freeform_apply_patch: true,
+            parallel_tool_calls: true,
+            context_window: None,
+        }
+    }
+
+    #[test]
+    fn checks_the_model_and_effort() {
+        let models = [
+            model("big", &["low", "medium", "high"]),
+            model("small-mini", &["minimal", "low"]),
+            model("plain", &[]),
+        ];
+        let pick = |arguments: &str, effort: Option<&str>| {
+            let call = SpawnCall::parse(arguments).unwrap();
+            pick_model(&call, &models, &models[0], effort).map(|(m, e)| (m.slug.clone(), e))
+        };
+        // Left out: the chat's model and effort.
+        assert_eq!(
+            pick(r#"{"prompt":"p"}"#, Some("high")),
+            Ok(("big".into(), Some("high".into())))
+        );
+        // Another model keeps the chat's effort if it takes it, else its default.
+        assert_eq!(
+            pick(r#"{"prompt":"p","model":"small-mini"}"#, Some("low")),
+            Ok(("small-mini".into(), Some("low".into())))
+        );
+        assert_eq!(
+            pick(r#"{"prompt":"p","model":"SMALL-MINI"}"#, Some("high")),
+            Ok(("small-mini".into(), Some("minimal".into())))
+        );
+        assert_eq!(
+            pick(r#"{"prompt":"p","model":"big","effort":"Low"}"#, None),
+            Ok(("big".into(), Some("low".into())))
+        );
+        let unknown = pick(r#"{"prompt":"p","model":"gpt-9"}"#, None).unwrap_err();
+        assert!(unknown.contains("`gpt-9`"), "{unknown}");
+        assert!(unknown.contains("big, small-mini, plain"), "{unknown}");
+        let effort = pick(
+            r#"{"prompt":"p","model":"small-mini","effort":"high"}"#,
+            None,
+        );
+        assert!(effort.unwrap_err().contains("It takes: minimal, low."));
+        let none = pick(r#"{"prompt":"p","model":"plain","effort":"low"}"#, None);
+        assert!(none.unwrap_err().contains("no effort setting"));
+        // Blank means left out.
+        assert_eq!(
+            pick(r#"{"prompt":"p","model":" ","effort":""}"#, None),
+            Ok(("big".into(), None))
+        );
+    }
+
+    #[test]
+    fn offers_the_models_in_the_spawn_spec() {
+        let models = [model("big", &["low", "high"]), model("plain", &[])];
+        let mut tools = specs();
+        offer_models(&mut tools, &models, "big");
+        let spawn = tools.iter().find(|t| t["name"] == SPAWN).unwrap();
+        let property = &spawn["parameters"]["properties"]["model"];
+        assert_eq!(property["enum"], json!(["big", "plain"]));
+        let description = property["description"].as_str().unwrap();
+        assert!(
+            description.ends_with(
+                "Models: `big` (BIG; effort: low, high; the chat's model), `plain` (PLAIN)."
+            ),
+            "{description}"
+        );
     }
 
     #[test]
@@ -344,6 +574,14 @@ mod tests {
         assert_eq!(
             prepare(SPAWN, r#"{"description":"Scan","prompt":"p"}"#).unwrap(),
             (ToolKind::Agent, "Scan".into())
+        );
+        assert_eq!(
+            prepare(
+                SPAWN,
+                r#"{"description":"Scan","prompt":"p","model":"mini","effort":"low"}"#
+            )
+            .unwrap(),
+            (ToolKind::Agent, "Scan (mini, low effort)".into())
         );
         assert_eq!(
             prepare(OUTPUT, r#"{"task_id":"shell-1","wait_ms":500}"#).unwrap(),

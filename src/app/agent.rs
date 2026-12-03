@@ -518,6 +518,7 @@ impl AgentApp {
     ) -> Option<ChatRequest> {
         let model = self.current_model()?;
         let mut tools = tools::specs(model.freeform_apply_patch);
+        task_tools::offer_models(&mut tools, self.models.list(), &model.slug);
         tools.extend(self.skill_tools());
         tools.extend(self.backend.mcp().specs());
         Some(ChatRequest {

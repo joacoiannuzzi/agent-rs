@@ -57,6 +57,8 @@ pub struct Task {
     pub result: Option<String>,
     /// What a sub-agent is doing now.
     pub activity: Option<String>,
+    /// The model (and effort) a sub-agent runs on, as shown to the user.
+    pub model: Option<String>,
     pub started: Instant,
     pub ended: Option<Instant>,
     /// The `spawn_agent` call waiting for this sub-agent's report, if it was
@@ -170,6 +172,7 @@ impl Tasks {
             output: String::new(),
             result: None,
             activity: None,
+            model: None,
             started: Instant::now(),
             ended: None,
             reported: call_id.is_some(),
