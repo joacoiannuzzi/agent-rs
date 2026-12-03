@@ -69,6 +69,8 @@ fn empty_state(ui: &mut egui::Ui) -> Option<Action> {
             ui.add_space(((ui.available_width() - total) / 2.0).max(0.0));
             for (label, prompt) in SUGGESTIONS {
                 let chip = egui::Button::new(label)
+                    .fill(theme::surface(ui.visuals()))
+                    .stroke(theme::border(ui.visuals()))
                     .corner_radius(CornerRadius::same(18))
                     .min_size(egui::vec2(160.0, 36.0));
                 if ui.add(chip).clicked() {
@@ -85,8 +87,8 @@ fn user_message(ui: &mut egui::Ui, message: &Message) {
     ui.with_layout(Layout::top_down(Align::Max), |ui| {
         egui::Frame::new()
             .fill(theme::user_bubble(ui.visuals()))
-            .corner_radius(CornerRadius::same(16))
-            .inner_margin(Margin::symmetric(14, 10))
+            .corner_radius(CornerRadius::same(18))
+            .inner_margin(Margin::symmetric(16, 11))
             .show(ui, |ui| {
                 ui.set_max_width(max_width);
                 ui.with_layout(Layout::top_down(Align::Min), |ui| {
@@ -191,8 +193,8 @@ fn tool_card(ui: &mut egui::Ui, key: Key<'_>, run: &ToolRun) -> Option<Action> {
     egui::Frame::new()
         .fill(theme::surface(&visuals))
         .stroke(stroke)
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::symmetric(12, 10))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(Margin::symmetric(14, 10))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
 
@@ -223,7 +225,7 @@ fn tool_card(ui: &mut egui::Ui, key: Key<'_>, run: &ToolRun) -> Option<Action> {
                 ToolState::Pending => {
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
-                        if ui.add(theme::primary_button("Run")).clicked() {
+                        if ui.add(theme::primary_button(ui, "Run")).clicked() {
                             action = Some(Action::ApproveTool(run.call_id.clone()));
                         }
                         if ui.button("Deny").clicked() {

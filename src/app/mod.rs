@@ -52,6 +52,8 @@ pub struct AgentApp {
 impl AgentApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         theme::apply(&cc.egui_ctx);
+        let settings = Settings::load(cc.storage);
+        cc.egui_ctx.set_theme(theme_preference(settings.theme));
         let backend = Backend::new(cc.egui_ctx.clone());
         let account = backend.account();
         if account.is_some() {
@@ -60,7 +62,7 @@ impl AgentApp {
         let (chats, errors) = Chats::load(ChatStore::open_default());
         Self {
             backend,
-            settings: Settings::load(cc.storage),
+            settings,
             account,
             login: LoginState::Idle { error: None },
             models: ModelsState::Loading,
@@ -197,6 +199,7 @@ impl AgentApp {
             }
             Action::SelectEffort(effort) => self.settings.effort = Some(effort),
             Action::ReloadModels => self.reload_models(),
+            Action::SetTheme(theme) => self.settings.theme = theme,
         }
     }
 
@@ -236,20 +239,21 @@ impl AgentApp {
         if ui.input_mut(|i| i.consume_shortcut(&NEW_CHAT_SHORTCUT)) {
             actions.push(Action::NewChat);
         }
-        let panel_fill = ui.visuals().panel_fill;
+        let palette = theme::palette(ui.visuals());
 
         if self.settings.sidebar_open {
             egui::Panel::left("sidebar")
                 .resizable(true)
-                .default_size(250.0)
-                .size_range(180.0..=420.0)
+                .default_size(260.0)
+                .size_range(200.0..=420.0)
                 .frame(
                     egui::Frame::new()
-                        .fill(ui.visuals().faint_bg_color)
-                        .inner_margin(Margin::symmetric(10, 12)),
+                        .fill(palette.sidebar)
+                        .inner_margin(Margin::symmetric(8, 6)),
                 )
                 .show(ui, |ui| {
                     let props = views::sidebar::SidebarProps {
+                        account,
                         chats: &self.chats,
                         current: self.current.as_deref(),
                         streaming: self.streaming.as_deref(),
@@ -262,31 +266,40 @@ impl AgentApp {
         egui::Panel::top("header")
             .frame(
                 egui::Frame::new()
-                    .fill(panel_fill)
-                    .inner_margin(Margin::symmetric(16, 10)),
+                    .fill(palette.header)
+                    .inner_margin(Margin::symmetric(12, 6)),
             )
+            .show_separator_line(false)
             .show(ui, |ui| {
+                let chat = self
+                    .current
+                    .as_deref()
+                    .and_then(|id| self.chats.get(id))
+                    .map(|chat| (chat.id.as_str(), chat.title.as_str()));
                 let props = views::header::HeaderProps {
                     account,
-                    models: &self.models,
-                    settings: &self.settings,
-                    can_start_new_chat: self.current.is_some(),
-                    bypass_permissions: self.bypass_permissions,
+                    chat,
+                    sidebar_open: self.settings.sidebar_open,
+                    theme: self.settings.theme,
                 };
                 actions.extend(views::header::show(ui, props));
             });
 
         egui::Panel::bottom("composer")
-            .frame(
-                egui::Frame::new()
-                    .fill(panel_fill)
-                    .inner_margin(Margin::symmetric(16, 8)),
-            )
+            .frame(egui::Frame::new().fill(palette.panel).inner_margin(Margin {
+                left: 16,
+                right: 16,
+                top: 10,
+                bottom: 10,
+            }))
             .show_separator_line(false)
             .show(ui, |ui| {
                 let props = views::composer::ComposerProps {
                     busy: self.is_current_streaming(),
                     ready: self.current_model().is_some(),
+                    models: &self.models,
+                    settings: &self.settings,
+                    bypass_permissions: self.bypass_permissions,
                 };
                 actions.extend(views::composer::show(ui, &mut self.composer, props));
             });
@@ -294,10 +307,12 @@ impl AgentApp {
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
-                    .fill(panel_fill)
+                    .fill(palette.panel)
                     .inner_margin(Margin::symmetric(16, 0)),
             )
             .show(ui, |ui| {
+                // The panel's own area: its clip rect can reach past it, over the composer.
+                let rect = ui.max_rect().expand2(egui::vec2(16.0, 0.0));
                 let current = self.current.as_deref();
                 let conversation = current
                     .and_then(|id| self.chats.get(id))
@@ -308,16 +323,30 @@ impl AgentApp {
                     conversation,
                     &mut self.md_cache,
                 ));
+                // Messages fade out as they scroll under the composer.
+                let fade = egui::Rect::from_min_max(
+                    rect.min,
+                    egui::pos2(rect.right() - 14.0, rect.bottom()),
+                );
+                theme::bottom_fade(ui, fade, 28.0, palette.panel);
             });
 
         actions
     }
 }
 
+fn theme_preference(theme: Option<egui::Theme>) -> egui::ThemePreference {
+    theme.map_or(egui::ThemePreference::System, Into::into)
+}
+
 impl eframe::App for AgentApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         for event in self.backend.poll() {
             self.handle_event(event);
+        }
+        let preference = theme_preference(self.settings.theme);
+        if ui.ctx().options(|o| o.theme_preference) != preference {
+            ui.ctx().set_theme(preference);
         }
 
         let actions = match self.account.clone() {
@@ -339,6 +368,11 @@ impl eframe::App for AgentApp {
         for action in actions {
             self.apply(action);
         }
+    }
+
+    /// Matches the panels, so no dark seam shows where they meet.
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        visuals.panel_fill.to_normalized_gamma_f32()
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {

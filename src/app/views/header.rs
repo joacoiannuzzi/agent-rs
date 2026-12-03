@@ -1,157 +1,101 @@
-use eframe::egui::{self, Align, Layout, RichText};
+use eframe::egui::{self, Align, Layout, RichText, Theme};
 
+use super::sidebar::account_menu;
 use crate::app::action::Action;
-use crate::app::state::ModelsState;
-use crate::app::theme;
+use crate::app::theme::{self, Icon};
 use crate::auth::Account;
-use crate::settings::Settings;
 
 pub struct HeaderProps<'a> {
     pub account: &'a Account,
-    pub models: &'a ModelsState,
-    pub settings: &'a Settings,
-    pub can_start_new_chat: bool,
-    pub bypass_permissions: bool,
+    /// The open chat and its title; `None` for a new chat.
+    pub chat: Option<(&'a str, &'a str)>,
+    pub sidebar_open: bool,
+    /// The chosen theme; `None` follows the system.
+    pub theme: Option<Theme>,
 }
 
 pub fn show(ui: &mut egui::Ui, props: HeaderProps<'_>) -> Option<Action> {
     let mut action = None;
-    ui.horizontal(|ui| {
-        let open = props.settings.sidebar_open;
-        let toggle = egui::Button::new(RichText::new("☰").size(16.0)).frame(false);
-        if ui
-            .add(toggle)
-            .on_hover_text(if open { "Hide chats" } else { "Show chats" })
-            .clicked()
-        {
-            action = Some(Action::ToggleSidebar);
-        }
-        ui.add_space(4.0);
-        ui.label(RichText::new("●").color(theme::ACCENT));
-        ui.label(RichText::new("agent-rs").strong().size(16.0));
-        ui.add_space(12.0);
-
-        model_picker(ui, &props, &mut action);
-
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            account_menu(ui, props.account, &mut action);
-            permissions_toggle(ui, props.bypass_permissions, &mut action);
-            // The sidebar has its own New chat button.
-            if !props.settings.sidebar_open
-                && ui
-                    .add_enabled(props.can_start_new_chat, egui::Button::new("＋ New chat"))
-                    .clicked()
+    ui.set_height(theme::BAR_HEIGHT - 12.0);
+    let bar = ui.max_rect().expand2(egui::vec2(12.0, 6.0));
+    theme::window_drag_area(ui, bar, "header-drag");
+    ui.painter().hline(
+        bar.x_range(),
+        bar.bottom() - 0.5,
+        egui::Stroke::new(1.0, theme::palette(ui.visuals()).divider),
+    );
+    ui.horizontal_centered(|ui| {
+        // With the sidebar hidden, its toggle and New chat move up here.
+        if !props.sidebar_open {
+            ui.add_space((theme::WINDOW_BUTTONS_WIDTH - 12.0).max(0.0));
+            if theme::icon_button(ui, Icon::Sidebar, 28.0)
+                .on_hover_text("Show sidebar")
+                .clicked()
+            {
+                action = Some(Action::ToggleSidebar);
+            }
+            if theme::icon_button(ui, Icon::Plus, 28.0)
+                .on_hover_text("New chat")
+                .clicked()
             {
                 action = Some(Action::NewChat);
             }
+            ui.add_space(6.0);
+        }
+
+        let title_width = (ui.available_width() - 90.0).max(60.0);
+        match props.chat {
+            Some((id, title)) => {
+                let response =
+                    theme::dropdown_button(ui, RichText::new(title).size(15.0), title_width);
+                egui::Popup::menu(&response).show(|ui| {
+                    ui.set_min_width(160.0);
+                    if theme::menu_item(ui, None, "Delete chat", false).clicked() {
+                        action = Some(Action::DeleteChat(id.to_owned()));
+                    }
+                });
+            }
+            None => {
+                ui.add_space(8.0);
+                ui.label(RichText::new("New chat").size(15.0));
+            }
+        }
+
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if !props.sidebar_open {
+                let response = theme::avatar_button(ui, &props.account.initial(), 28.0);
+                egui::Popup::menu(&response)
+                    .align(egui::RectAlign::BOTTOM_END)
+                    .show(|ui| account_menu(ui, props.account, &mut action));
+                ui.add_space(4.0);
+            }
+            theme_picker(ui, props.theme, &mut action);
         });
     });
     action
 }
 
-fn model_picker(ui: &mut egui::Ui, props: &HeaderProps<'_>, action: &mut Option<Action>) {
-    match props.models {
-        ModelsState::Loading => {
-            ui.spinner();
-            ui.label(RichText::new("Loading models…").color(theme::muted(ui.visuals())));
-        }
-        ModelsState::Failed(error) => {
-            ui.label(RichText::new("Models unavailable").color(ui.visuals().error_fg_color))
-                .on_hover_text(error);
-            if ui.small_button("Retry").clicked() {
-                *action = Some(Action::ReloadModels);
-            }
-        }
-        ModelsState::Ready(models) => {
-            let current = props.models.find(&props.settings.model);
-            let label = current.map_or("Choose a model", |m| m.display_name.as_str());
-            egui::ComboBox::from_id_salt("model")
-                .selected_text(RichText::new(label).strong())
-                .height(360.0)
-                .show_ui(ui, |ui| {
-                    for model in models {
-                        let selected = model.slug == props.settings.model;
-                        if ui.selectable_label(selected, &model.display_name).clicked() && !selected
-                        {
-                            *action = Some(Action::SelectModel(model.slug.clone()));
-                        }
-                    }
-                });
-
-            if let Some(model) = current
-                && !model.efforts.is_empty()
-            {
-                let effort = props.settings.effort.as_deref().unwrap_or_default();
-                egui::ComboBox::from_id_salt("effort")
-                    .selected_text(format!("Reasoning: {}", title_case(effort)))
-                    .show_ui(ui, |ui| {
-                        for level in &model.efforts {
-                            if ui
-                                .selectable_label(level == effort, title_case(level))
-                                .clicked()
-                            {
-                                *action = Some(Action::SelectEffort(level.to_string()));
-                            }
-                        }
-                    });
-            }
-        }
-    }
-}
-
-/// Shows whether commands need approval; clicking switches modes.
-fn permissions_toggle(ui: &mut egui::Ui, bypass: bool, action: &mut Option<Action>) {
-    let warn = ui.visuals().warn_fg_color;
-    let button = if bypass {
-        egui::Button::new(RichText::new("⚠ Bypass permissions").strong().color(warn))
-            .fill(warn.gamma_multiply(0.15))
-            .stroke(egui::Stroke::new(1.0, warn))
-    } else {
-        egui::Button::new(RichText::new("Ask before commands").color(theme::muted(ui.visuals())))
+/// An icon for the current theme that opens a System / Light / Dark menu.
+fn theme_picker(ui: &mut egui::Ui, current: Option<Theme>, action: &mut Option<Action>) {
+    let icon = match current {
+        None => Icon::Monitor,
+        Some(Theme::Light) => Icon::Sun,
+        Some(Theme::Dark) => Icon::Moon,
     };
-    let hover = if bypass {
-        "Commands run without asking. Click to require approval again."
-    } else {
-        "You approve each command before it runs. Click to bypass."
-    };
-    if ui.add(button).on_hover_text(hover).clicked() {
-        *action = Some(if bypass {
-            Action::SetBypassPermissions(false)
-        } else {
-            Action::AskBypassPermissions
+    let response = theme::icon_button(ui, icon, 28.0).on_hover_text("Appearance");
+    egui::Popup::menu(&response)
+        .align(egui::RectAlign::BOTTOM_END)
+        .show(|ui| {
+            ui.set_min_width(150.0);
+            for (choice, icon, label) in [
+                (None, Icon::Monitor, "System"),
+                (Some(Theme::Light), Icon::Sun, "Light"),
+                (Some(Theme::Dark), Icon::Moon, "Dark"),
+            ] {
+                if theme::menu_item(ui, Some(icon), label, choice == current).clicked() {
+                    *action = Some(Action::SetTheme(choice));
+                    ui.close();
+                }
+            }
         });
-    }
-}
-
-fn account_menu(ui: &mut egui::Ui, account: &Account, action: &mut Option<Action>) {
-    let badge = RichText::new(account.initial())
-        .strong()
-        .color(egui::Color32::WHITE);
-    let button = egui::Button::new(badge)
-        .fill(theme::ACCENT)
-        .corner_radius(egui::CornerRadius::same(15))
-        .min_size(egui::vec2(30.0, 30.0));
-    egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
-        ui.set_min_width(220.0);
-        ui.label(RichText::new(account.label()).strong());
-        if let Some(plan) = &account.plan {
-            ui.label(
-                RichText::new(format!("ChatGPT {}", title_case(plan)))
-                    .small()
-                    .color(theme::muted(ui.visuals())),
-            );
-        }
-        ui.separator();
-        if ui.button("Sign out").clicked() {
-            *action = Some(Action::SignOut);
-        }
-    });
-}
-
-fn title_case(s: &str) -> String {
-    let mut chars = s.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().chain(chars).collect(),
-        None => String::new(),
-    }
 }

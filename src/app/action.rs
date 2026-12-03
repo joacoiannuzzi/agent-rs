@@ -21,4 +21,6 @@ pub enum Action {
     SelectModel(String),
     SelectEffort(String),
     ReloadModels,
+    /// Light or dark; `None` follows the system.
+    SetTheme(Option<eframe::egui::Theme>),
 }

@@ -7,6 +7,8 @@ pub struct Settings {
     pub model: String,
     pub effort: Option<String>,
     pub sidebar_open: bool,
+    /// Light or dark; `None` follows the system.
+    pub theme: Option<eframe::egui::Theme>,
 }
 
 impl Default for Settings {
@@ -15,6 +17,7 @@ impl Default for Settings {
             model: String::new(),
             effort: None,
             sidebar_open: true,
+            theme: None,
         }
     }
 }
