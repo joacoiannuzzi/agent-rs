@@ -12,7 +12,8 @@ use tokio::task::JoinHandle;
 use crate::auth::{Account, AuthStore};
 use crate::chats::ChatId;
 use crate::codex::{
-    ApiError, ChatRequest, CodexClient, CompactRequest, ModelInfo, StreamEvent, TitleRequest,
+    ApiError, ChatRequest, CodexClient, CompactRequest, HintRequest, ModelInfo, StreamEvent,
+    TitleRequest,
 };
 use crate::tools::files::{FileCall, FileOutput};
 use crate::tools::patch::{self, PatchOutput};
@@ -33,6 +34,12 @@ pub enum BackendEvent {
     Title {
         chat_id: ChatId,
         result: Result<String, String>,
+    },
+    /// A guess at the user's next message; `request` is the id the app gave it.
+    Hint {
+        chat_id: ChatId,
+        request: u64,
+        result: Result<Option<String>, String>,
     },
     /// More output from a running shell command.
     ToolOutput {
@@ -273,6 +280,22 @@ impl Backend {
                 ApiError::SignedOut(msg) | ApiError::Message(msg) => msg,
             });
             emit.send(BackendEvent::Title { chat_id, result });
+        });
+    }
+
+    /// Guesses the user's next message in the background; independent of the streaming chat.
+    pub fn generate_hint(&self, chat_id: ChatId, request_id: u64, request: HintRequest) {
+        let client = self.client.clone();
+        let emit = self.emitter.clone();
+        self.rt.spawn(async move {
+            let result = client.generate_hint(request).await.map_err(|e| match e {
+                ApiError::SignedOut(msg) | ApiError::Message(msg) => msg,
+            });
+            emit.send(BackendEvent::Hint {
+                chat_id,
+                request: request_id,
+                result,
+            });
         });
     }
 

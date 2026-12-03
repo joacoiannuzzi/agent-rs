@@ -37,6 +37,7 @@ impl AgentApp {
         }
         // One turn runs at a time: sending here stops a turn in another chat.
         self.stop_turn();
+        self.hint.clear();
 
         let id = match &self.current {
             Some(id) if self.chats.get(id).is_some() => id.clone(),
@@ -343,6 +344,7 @@ impl AgentApp {
         if reply.answer_tools() == 0 {
             self.finish_stream(Status::Done);
             self.request_title(&id);
+            self.request_hint(&id);
             return;
         }
         self.rounds += 1;

@@ -3,6 +3,7 @@ use reqwest::{RequestBuilder, Response, StatusCode};
 use serde_json::{Value, json};
 
 use super::compact::{COMPACT_PROMPT, CompactRequest, clean_summary};
+use super::hint::{HINT_PROMPT, HintRequest, clean_hint};
 use super::input::message_item;
 use super::models::{ModelInfo, parse_models};
 use super::sse::{self, SseDecoder, StreamEvent};
@@ -131,6 +132,26 @@ impl CodexClient {
         .await?;
         clean_title(&text)
             .ok_or_else(|| ApiError::Message("The model returned an empty title.".into()))
+    }
+
+    /// Asks the model for the user's likely next message; `None` when it has no clear guess.
+    pub async fn generate_hint(&self, request: HintRequest) -> Result<Option<String>, ApiError> {
+        let body = self.request_body(
+            HINT_PROMPT,
+            &request.model,
+            request.effort.as_deref(),
+            request.input(),
+            &[],
+            false,
+        );
+        let mut text = String::new();
+        self.stream(&body, |event| {
+            if let StreamEvent::Text(delta) = event {
+                text.push_str(&delta);
+            }
+        })
+        .await?;
+        Ok(clean_hint(&text))
     }
 
     /// Asks the model for a handoff summary of a conversation, without tools.

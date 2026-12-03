@@ -67,6 +67,7 @@ src/
   codex/
     input.rs         conversation to Responses API input items
     compact.rs       conversation summaries that replace older messages
+    hint.rs          guessing the user's next message
     usage.rs         token usage per reply
     client.rs        /responses streaming and /models against chatgpt.com/backend-api/codex
     sse.rs           server-sent events decoding
@@ -80,6 +81,7 @@ src/
     agent.rs         agent loop: model rounds, tool approval, results
     settings_ui.rs   settings window, text size, export/import, notifications
     context.rs       token usage, context meter, compaction
+    hint.rs          next-message hint in the empty composer
     workspace.rs     each chat's folder, approval shortcuts
     composer_state.rs  prompt history, attachments, Esc to stop
     transcript.rs    edit, regenerate and branch
@@ -144,10 +146,15 @@ The search box above the list (⌘K / Ctrl+K) filters chats by title and message
 Escape clears it. **Import chat…** in the account menu or Settings adds a JSON export as a
 new chat. Chats stay on disk after signing out.
 
+After a reply finishes, the model (again at its lightest effort) guesses your likely next
+message and shows it dimmed in the empty message box. Tab (or → in the empty box) puts it in
+the box, so Tab then Enter sends it; typing anything hides it. Turn it off with **Suggest next
+message** in Settings → Chats.
+
 ## Settings
 
 **Settings** (⌘, / Ctrl+, or the account menu) has the theme, text size (80% to 150%; also
-⌘= / ⌘- / ⌘0), the model and reasoning effort, notifications, a list of keyboard shortcuts,
+⌘= / ⌘- / ⌘0), the model and reasoning effort, next-message suggestions, notifications, a list of keyboard shortcuts,
 and where chats are saved. With notifications on, a reply that finishes or a command that
 needs approval while the window is in the background shows a system notification and asks
 for attention in the Dock or taskbar.

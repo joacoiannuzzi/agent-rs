@@ -22,6 +22,8 @@ pub struct Settings {
     pub default_workdir: Option<PathBuf>,
     /// Folders chosen for chats, most recent first.
     pub recent_workdirs: Vec<PathBuf>,
+    /// After a reply, guess the next message and show it in the empty message box.
+    pub suggest_next: bool,
 }
 
 impl Default for Settings {
@@ -35,6 +37,7 @@ impl Default for Settings {
             notifications: true,
             default_workdir: None,
             recent_workdirs: Vec::new(),
+            suggest_next: true,
         }
     }
 }
