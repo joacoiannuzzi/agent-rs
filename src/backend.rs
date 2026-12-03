@@ -135,13 +135,14 @@ impl Backend {
             .build()
             .expect("failed to build the HTTP client");
         let auth = AuthStore::load(http.clone());
-        let client = Arc::new(CodexClient::new(http, auth.clone()));
+        let client = Arc::new(CodexClient::new(http.clone(), auth.clone()));
         let (tx, rx) = channel();
         let emitter = Emitter { tx, ctx };
         let mcp_emitter = emitter.clone();
         let mut mcp = McpManager::new(
             rt.handle().clone(),
             Arc::new(move |event| mcp_emitter.send(BackendEvent::Mcp(event))),
+            http,
         );
         mcp.reload();
         Self {
@@ -437,5 +438,21 @@ impl Backend {
 
     pub fn open_url(&self, url: &str) {
         let _ = webbrowser::open(url);
+    }
+}
+
+impl Drop for Backend {
+    /// Ends remote MCP sessions (briefly) before the runtime goes away.
+    fn drop(&mut self) {
+        let ends = self.mcp.shutdown();
+        if !ends.is_empty() {
+            self.rt.block_on(async {
+                let _ = tokio::time::timeout(
+                    McpManager::SHUTDOWN_TIMEOUT,
+                    futures_util::future::join_all(ends),
+                )
+                .await;
+            });
+        }
     }
 }

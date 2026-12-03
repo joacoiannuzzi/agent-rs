@@ -28,39 +28,74 @@ impl StreamEvent {
     }
 }
 
-/// Splits a byte stream into SSE `data` payloads (one per event).
+/// One server-sent event: its `event` name and `id` if it had them, and its data.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SseEvent {
+    pub event: Option<String>,
+    pub id: Option<String>,
+    pub data: String,
+}
+
+/// Splits a byte stream into server-sent events.
 #[derive(Default)]
 pub struct SseDecoder {
     buf: Vec<u8>,
-    data: String,
+    current: SseEvent,
 }
 
 impl SseDecoder {
+    /// The `data` payloads of the events completed by `bytes`.
     pub fn push(&mut self, bytes: &[u8]) -> Vec<String> {
+        // `event:` lines are redundant here: every payload carries its own `type`.
+        self.push_events(bytes)
+            .into_iter()
+            .map(|event| event.data)
+            .collect()
+    }
+
+    /// The events completed by `bytes`. Events without data are dropped, as
+    /// the SSE standard says.
+    pub fn push_events(&mut self, bytes: &[u8]) -> Vec<SseEvent> {
         self.buf.extend_from_slice(bytes);
-        let mut payloads = Vec::new();
+        let mut events = Vec::new();
         while let Some(pos) = self.buf.iter().position(|&b| b == b'\n') {
             let raw: Vec<u8> = self.buf.drain(..=pos).collect();
             let line = String::from_utf8_lossy(&raw);
             let line = line.trim_end_matches(['\n', '\r']);
             if line.is_empty() {
-                if !self.data.is_empty() {
-                    payloads.push(std::mem::take(&mut self.data));
+                let event = std::mem::take(&mut self.current);
+                if !event.data.is_empty() {
+                    events.push(event);
                 }
-            } else if let Some(rest) = line.strip_prefix("data:") {
-                if !self.data.is_empty() {
-                    self.data.push('\n');
-                }
-                self.data.push_str(rest.strip_prefix(' ').unwrap_or(rest));
+                continue;
             }
-            // `event:` lines are redundant: every payload carries its own `type`.
+            let (field, value) = line.split_once(':').unwrap_or((line, ""));
+            let value = value.strip_prefix(' ').unwrap_or(value);
+            match field {
+                "data" => {
+                    if !self.current.data.is_empty() {
+                        self.current.data.push('\n');
+                    }
+                    self.current.data.push_str(value);
+                }
+                "event" => self.current.event = Some(value.to_owned()),
+                "id" => self.current.id = Some(value.to_owned()),
+                // Comments (`: keep-alive`) and `retry`.
+                _ => {}
+            }
         }
-        payloads
+        events
     }
 
     /// A last payload the server sent without a closing blank line.
     pub fn finish(&mut self) -> Option<String> {
-        (!self.data.is_empty()).then(|| std::mem::take(&mut self.data))
+        self.finish_event().map(|event| event.data)
+    }
+
+    /// A last event the server sent without a closing blank line.
+    pub fn finish_event(&mut self) -> Option<SseEvent> {
+        let event = std::mem::take(&mut self.current);
+        (!event.data.is_empty()).then_some(event)
     }
 }
 
@@ -143,6 +178,28 @@ mod tests {
         );
         let out = d.push(b":1}\r\n\r\ndata: {\"b\":2}\n\n");
         assert_eq!(out, vec!["{\"a\":1}", "{\"b\":2}"]);
+    }
+
+    #[test]
+    fn keeps_event_names_and_ids() {
+        let mut d = SseDecoder::default();
+        let events =
+            d.push_events(b": ping\nevent: endpoint\ndata: /messages?s=1\n\nid: 7\ndata: {}\n\n");
+        assert_eq!(
+            events,
+            vec![
+                SseEvent {
+                    event: Some("endpoint".into()),
+                    id: None,
+                    data: "/messages?s=1".into(),
+                },
+                SseEvent {
+                    event: None,
+                    id: Some("7".into()),
+                    data: "{}".into(),
+                },
+            ]
+        );
     }
 
     #[test]

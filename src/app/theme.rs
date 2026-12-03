@@ -533,6 +533,51 @@ pub fn avatar_button(ui: &mut Ui, initial: &str, size: f32) -> Response {
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// An on/off switch. Clicking it flips `on`; the response says it changed.
+pub fn toggle_switch(ui: &mut Ui, on: &mut bool) -> Response {
+    let size = vec2(34.0, 20.0);
+    let (rect, mut response) = ui.allocate_exact_size(size, Sense::click());
+    if response.clicked() {
+        *on = !*on;
+        response.mark_changed();
+    }
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Switch, true, *on, ""));
+    if ui.is_rect_visible(rect) {
+        let p = palette(ui.visuals());
+        let t = ui.ctx().animate_bool_responsive(response.id, *on);
+        let off = if ui.visuals().dark_mode {
+            gray(80)
+        } else {
+            gray(200)
+        };
+        let fill = lerp_color(off, p.strong, t);
+        let radius = rect.height() / 2.0;
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(radius as u8), fill);
+        let x = egui::lerp((rect.left() + radius)..=(rect.right() - radius), t);
+        ui.painter()
+            .circle_filled(pos2(x, rect.center().y), radius - 3.0, p.panel);
+    }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
+    let mix = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    Color32::from_rgb(mix(a.r(), b.r()), mix(a.g(), b.g()), mix(a.b(), b.b()))
+}
+
+/// A small rounded label with a tinted background, for statuses and kinds.
+pub fn chip(ui: &mut Ui, text: &str, color: Color32) -> Response {
+    egui::Frame::new()
+        .fill(color.gamma_multiply(0.16))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::symmetric(7, 2))
+        .show(ui, |ui| {
+            ui.label(RichText::new(text).size(11.5).color(color));
+        })
+        .response
+}
+
 /// Uses the platform UI font when one is found; otherwise egui's default stays.
 fn install_system_font(ctx: &egui::Context) {
     const CANDIDATES: &[&str] = &[

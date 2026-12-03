@@ -1,6 +1,14 @@
-//! A small MCP client: JSON-RPC 2.0 over newline-delimited JSON, as MCP's
-//! stdio transport sends it. It covers what the app needs: `initialize`,
-//! `tools/list` and `tools/call`, plus answering the server's `ping`.
+//! A small MCP client: JSON-RPC 2.0 over one of two transports. Over stdio,
+//! messages are newline-delimited JSON on a child process's stdin and stdout;
+//! over HTTP (`http.rs`), each message is a POST and replies come back as
+//! JSON or a server-sent event stream. It covers what the app needs:
+//! `initialize`, `tools/list` and `tools/call`, plus answering the server's
+//! `ping`.
+//!
+//! The JSON-RPC side (ids, waiting for replies, timeouts, cancelling) lives in
+//! `Connection` and `Shared`; a transport only moves messages: it takes
+//! `Outgoing` messages from a channel and hands what the server sends to
+//! `Shared::dispatch`.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -15,7 +23,10 @@ use tokio::process::{Child, Command};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
-use super::config::StdioConfig;
+use super::auth::RemoteAuth;
+use super::config::{HttpConfig, StdioConfig};
+use super::http::HttpTransport;
+use super::oauth::Challenge;
 
 /// The MCP version the app speaks.
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
@@ -26,7 +37,7 @@ const STDERR_TAIL: usize = 2000;
 /// JSON-RPC's "method not found".
 const METHOD_NOT_FOUND: i64 = -32601;
 
-type Reply = Result<Value, String>;
+pub(super) type Reply = Result<Value, String>;
 type Pending = Mutex<HashMap<u64, oneshot::Sender<Reply>>>;
 
 /// Called for each notification the server sends: method and params.
@@ -97,18 +108,42 @@ fn object_schema(schema: &Value) -> Value {
     Value::Object(schema)
 }
 
-/// State the reader task shares with requests.
-struct Shared {
+/// A message on its way to the server.
+pub(super) struct Outgoing {
+    pub body: Value,
+    /// The id of our request, so a transport that can't deliver it can fail
+    /// it; `None` for notifications and replies.
+    pub id: Option<u64>,
+}
+
+/// State the transport shares with requests.
+pub(super) struct Shared {
     pending: Pending,
     next_id: AtomicU64,
     /// Why the connection closed, once it has.
     closed: Mutex<Option<String>>,
     /// The end of the server's stderr.
     stderr: Mutex<String>,
+    /// The server turned the request down until the user signs in.
+    challenge: Mutex<Option<Challenge>>,
+    on_notification: OnNotification,
+    on_close: Mutex<Option<OnClose>>,
 }
 
 impl Shared {
-    fn closed(&self) -> Option<String> {
+    fn new(hooks: Hooks) -> Self {
+        Self {
+            pending: Mutex::new(HashMap::new()),
+            next_id: AtomicU64::new(1),
+            closed: Mutex::new(None),
+            stderr: Mutex::new(String::new()),
+            challenge: Mutex::new(None),
+            on_notification: hooks.on_notification,
+            on_close: Mutex::new(Some(hooks.on_close)),
+        }
+    }
+
+    pub(super) fn closed(&self) -> Option<String> {
         self.closed
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -137,6 +172,42 @@ impl Shared {
         true
     }
 
+    /// Closes the connection because of the server or the transport, and
+    /// says so through `Hooks::on_close`.
+    pub(super) fn fail(&self, reason: &str) {
+        if self.close(reason) {
+            let on_close = self
+                .on_close
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            if let Some(on_close) = on_close {
+                on_close(reason.to_owned());
+            }
+        }
+    }
+
+    /// The server needs the user to sign in: remembers why and closes.
+    pub(super) fn needs_sign_in(&self, challenge: Challenge) {
+        *self
+            .challenge
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(challenge);
+        self.fail("The server needs you to sign in.");
+    }
+
+    /// Answers our request `id`, if it is still waiting.
+    pub(super) fn resolve(&self, id: u64, reply: Reply) {
+        let waiting = self
+            .pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&id);
+        if let Some(waiting) = waiting {
+            let _ = waiting.send(reply);
+        }
+    }
+
     fn stderr_tail(&self) -> String {
         self.stderr
             .lock()
@@ -144,14 +215,56 @@ impl Shared {
             .trim()
             .to_owned()
     }
+
+    /// Handles one message from the server: a response, a request or a notification.
+    pub(super) fn dispatch(&self, message: Value, out: &mpsc::UnboundedSender<Outgoing>) {
+        let messages = match message {
+            Value::Array(batch) => batch,
+            single => vec![single],
+        };
+        for message in messages {
+            self.dispatch_one(message, out);
+        }
+    }
+
+    fn dispatch_one(&self, message: Value, out: &mpsc::UnboundedSender<Outgoing>) {
+        let method = message["method"].as_str();
+        let id = message.get("id").filter(|id| !id.is_null());
+        match (method, id) {
+            (Some(method), Some(id)) => {
+                let reply = if method == "ping" {
+                    json!({"jsonrpc": "2.0", "id": id, "result": {}})
+                } else {
+                    json!({"jsonrpc": "2.0", "id": id, "error": {
+                        "code": METHOD_NOT_FOUND,
+                        "message": format!("agent-rs doesn't support `{method}`."),
+                    }})
+                };
+                let _ = out.send(Outgoing {
+                    body: reply,
+                    id: None,
+                });
+            }
+            (Some(method), None) => (self.on_notification)(method, &message["params"]),
+            (None, Some(id)) => {
+                // Not one of ours otherwise; the app only sends number ids.
+                if let Some(id) = id.as_u64() {
+                    self.resolve(id, response_result(&message));
+                }
+            }
+            (None, None) => {}
+        }
+    }
 }
 
 /// A live connection to one server. Dropping it stops the server.
 pub struct Connection {
-    out: mpsc::UnboundedSender<String>,
+    out: mpsc::UnboundedSender<Outgoing>,
     shared: Arc<Shared>,
     child: Mutex<Option<Child>>,
     tasks: Vec<JoinHandle<()>>,
+    /// The HTTP transport, which ends its session when the connection closes.
+    http: Option<Arc<HttpTransport>>,
 }
 
 impl Connection {
@@ -161,20 +274,16 @@ impl Connection {
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
-        let shared = Arc::new(Shared {
-            pending: Mutex::new(HashMap::new()),
-            next_id: AtomicU64::new(1),
-            closed: Mutex::new(None),
-            stderr: Mutex::new(String::new()),
-        });
+        let shared = Arc::new(Shared::new(hooks));
         let (out, rx) = mpsc::unbounded_channel();
         let writer_task = tokio::spawn(write_lines(writer, rx));
-        let reader_task = tokio::spawn(read_lines(reader, out.clone(), shared.clone(), hooks));
+        let reader_task = tokio::spawn(read_lines(reader, out.clone(), shared.clone()));
         Self {
             out,
             shared,
             child: Mutex::new(None),
             tasks: vec![writer_task, reader_task],
+            http: None,
         }
     }
 
@@ -212,9 +321,45 @@ impl Connection {
         Ok(connection)
     }
 
+    /// Connects to a remote server over HTTP; nothing is sent until the first
+    /// request. `auth` signs requests in once the user has. Must be called on
+    /// a tokio runtime.
+    pub fn http(
+        config: &HttpConfig,
+        client: reqwest::Client,
+        auth: Option<RemoteAuth>,
+        hooks: Hooks,
+    ) -> Result<Self, String> {
+        let transport = Arc::new(HttpTransport::new(config, client, auth)?);
+        let shared = Arc::new(Shared::new(hooks));
+        let (out, rx) = mpsc::unbounded_channel();
+        let task = tokio::spawn(super::http::run(
+            transport.clone(),
+            rx,
+            shared.clone(),
+            out.clone(),
+        ));
+        Ok(Self {
+            out,
+            shared,
+            child: Mutex::new(None),
+            tasks: vec![task],
+            http: Some(transport),
+        })
+    }
+
     /// Why the connection closed, if it has.
     pub fn closed(&self) -> Option<String> {
         self.shared.closed()
+    }
+
+    /// What the server said when it asked the user to sign in, if it did.
+    pub fn sign_in_challenge(&self) -> Option<Challenge> {
+        self.shared
+            .challenge
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// Sends a request and waits up to `timeout` for its result.
@@ -232,7 +377,10 @@ impl Connection {
             return Err(reason);
         }
         let message = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
-        let _ = self.out.send(message.to_string());
+        let _ = self.out.send(Outgoing {
+            body: message,
+            id: Some(id),
+        });
         // Cancels the request if this future is dropped (the turn was stopped).
         let guard = CancelOnDrop {
             connection: self,
@@ -255,7 +403,10 @@ impl Connection {
     /// Sends a notification, which has no reply.
     pub fn notify(&self, method: &str, params: Value) {
         let message = json!({"jsonrpc": "2.0", "method": method, "params": params});
-        let _ = self.out.send(message.to_string());
+        let _ = self.out.send(Outgoing {
+            body: message,
+            id: None,
+        });
     }
 
     /// Stops waiting for request `id`; returns whether it was still waiting.
@@ -313,11 +464,31 @@ impl Connection {
         self.request("tools/call", params, timeout).await
     }
 
-    /// Stops the server: closes its input and ends its process group.
+    /// Stops the server: closes its input and ends its process group, or
+    /// ends the HTTP session (in the background).
     pub fn close(&self) {
+        self.stop();
+        if let Some(http) = &self.http {
+            http.end_session_in_background();
+        }
+    }
+
+    /// Stops the connection and returns what ends its HTTP session, for the
+    /// caller to wait on (when the app quits, nothing waits in the background).
+    pub fn shutdown(&self) -> Option<impl Future<Output = ()> + Send + use<>> {
+        self.stop();
+        self.http
+            .clone()
+            .map(|http| async move { http.end_session().await })
+    }
+
+    fn stop(&self) {
         self.shared.close("The server was stopped.");
         for task in &self.tasks {
             task.abort(); // The writer drops the server's stdin.
+        }
+        if let Some(http) = &self.http {
+            http.stop();
         }
         let child = self
             .child
@@ -365,9 +536,10 @@ impl Drop for CancelOnDrop<'_> {
 /// then sees the server exit and reports why, with its stderr.
 async fn write_lines<W: AsyncWrite + Unpin>(
     mut writer: W,
-    mut rx: mpsc::UnboundedReceiver<String>,
+    mut rx: mpsc::UnboundedReceiver<Outgoing>,
 ) {
-    while let Some(mut line) = rx.recv().await {
+    while let Some(message) = rx.recv().await {
+        let mut line = message.body.to_string();
         line.push('\n');
         let written = async {
             writer.write_all(line.as_bytes()).await?;
@@ -382,9 +554,8 @@ async fn write_lines<W: AsyncWrite + Unpin>(
 /// Reads messages, one per line, until the server closes its output.
 async fn read_lines<R: AsyncRead + Unpin>(
     reader: R,
-    out: mpsc::UnboundedSender<String>,
+    out: mpsc::UnboundedSender<Outgoing>,
     shared: Arc<Shared>,
-    hooks: Hooks,
 ) {
     let mut reader = BufReader::new(reader);
     let mut buf = Vec::new();
@@ -396,15 +567,8 @@ async fn read_lines<R: AsyncRead + Unpin>(
             Err(e) => break format!("Could not read from the server: {e}"),
         }
         // Servers sometimes print other things to stdout; skip what isn't JSON.
-        let Ok(message) = serde_json::from_slice::<Value>(&buf) else {
-            continue;
-        };
-        let messages = match message {
-            Value::Array(batch) => batch,
-            single => vec![single],
-        };
-        for message in messages {
-            dispatch(message, &out, &shared, &hooks);
+        if let Ok(message) = serde_json::from_slice::<Value>(&buf) {
+            shared.dispatch(message, &out);
         }
     };
     // Give stderr a moment to arrive, so the reason can include it.
@@ -415,47 +579,11 @@ async fn read_lines<R: AsyncRead + Unpin>(
     } else {
         format!("{reason}\n{tail}")
     };
-    if shared.close(&reason) {
-        (hooks.on_close)(reason);
-    }
-}
-
-/// Handles one message from the server: a response, a request or a notification.
-fn dispatch(message: Value, out: &mpsc::UnboundedSender<String>, shared: &Shared, hooks: &Hooks) {
-    let method = message["method"].as_str();
-    let id = message.get("id").filter(|id| !id.is_null());
-    match (method, id) {
-        (Some(method), Some(id)) => {
-            let reply = if method == "ping" {
-                json!({"jsonrpc": "2.0", "id": id, "result": {}})
-            } else {
-                json!({"jsonrpc": "2.0", "id": id, "error": {
-                    "code": METHOD_NOT_FOUND,
-                    "message": format!("agent-rs doesn't support `{method}`."),
-                }})
-            };
-            let _ = out.send(reply.to_string());
-        }
-        (Some(method), None) => (hooks.on_notification)(method, &message["params"]),
-        (None, Some(id)) => {
-            let Some(id) = id.as_u64() else {
-                return; // Not one of ours; the app only sends number ids.
-            };
-            let waiting = shared
-                .pending
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .remove(&id);
-            if let Some(reply) = waiting {
-                let _ = reply.send(response_result(&message));
-            }
-        }
-        (None, None) => {}
-    }
+    shared.fail(&reason);
 }
 
 /// A response's `result`, or its `error` as a message.
-fn response_result(message: &Value) -> Reply {
+pub(super) fn response_result(message: &Value) -> Reply {
     if let Some(error) = message.get("error").filter(|e| !e.is_null()) {
         let text = error["message"].as_str().unwrap_or("Unknown error");
         return Err(match error["code"].as_i64() {

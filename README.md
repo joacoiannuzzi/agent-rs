@@ -55,7 +55,7 @@ src/
   fs_util.rs         private atomic file writes
   settings.rs        saved preferences (model, effort; never credentials)
   auth/
-    oauth.rs         PKCE login, localhost:1455 callback, token exchange and refresh
+    oauth.rs         PKCE login, loopback callback (shared with MCP sign-in), token exchange and refresh
     storage.rs       session file (0600, atomic writes)
     tokens.rs        tokens, JWT claims, account info
     mod.rs           AuthStore: load, refresh, login, sign out
@@ -73,9 +73,14 @@ src/
     sse.rs           server-sent events decoding
     models.rs        model list parsing
   mcp/
-    mod.rs           McpManager: servers, their status and tools, calls
-    config.rs        mcp.json: the "mcpServers" config file
-    client.rs        JSON-RPC over stdio: initialize, tools/list, tools/call
+    mod.rs           McpManager: servers, their status and tools, sign-in, calls
+    config.rs        mcp.json: the "mcpServers" config file, ${VAR} expansion
+    edit.rs          writing mcp.json from settings, keeping what it doesn't cover
+    client.rs        JSON-RPC (stdio or HTTP): initialize, tools/list, tools/call
+    http.rs          Streamable HTTP and the older HTTP+SSE transport, sessions
+    oauth.rs         discovery (RFC 9728, 8414), client registration (7591), tokens
+    signin.rs        signing in to a remote server in the browser
+    auth.rs          mcp-auth.json: per-server clients and tokens, refreshing
     names.rs         mcp__<server>__<tool> function names
     output.rs        tool results as text for the model and the chat
   tools/
@@ -99,7 +104,8 @@ src/
     mod.rs           AgentApp: state, events, actions
     agent.rs         agent loop: model rounds, tool approval, results
     agent/auto.rs    Auto mode in the loop: rules, classifier requests, results
-    mcp.rs           MCP events, reloading, the config file
+    mcp.rs           MCP events, adding/editing/removing servers, sign-in, the config file
+    mcp_form.rs      the add/edit server dialog's fields and checks
     settings_ui.rs   settings window, text size, export/import, notifications
     context.rs       token usage, context meter, compaction
     hint.rs          next-message hint in the empty composer
@@ -114,7 +120,8 @@ src/
     theme.rs         colors, fonts, spacing
     views/           login, header, sidebar, chat (+ chat/: find, buttons, time),
                      composer (+ skill_picker: the / menu), attachments,
-                     context meter and panel, settings (+ skills_settings),
+                     context meter and panel, settings (+ skills_settings,
+                     mcp_settings, mcp_dialog),
                      plan (pinned list and transcript note), question card
 ```
 
@@ -152,8 +159,8 @@ the reply leaves the question unanswered.
 
 ## MCP servers
 
-Connect [MCP](https://modelcontextprotocol.io) servers in
-`<config dir>/agent-rs/mcp.json` (`~/Library/Application Support/agent-rs/mcp.json` on
+Connect [MCP](https://modelcontextprotocol.io) servers in **Settings → MCP servers**, or
+in `<config dir>/agent-rs/mcp.json` (`~/Library/Application Support/agent-rs/mcp.json` on
 macOS). It uses the `mcpServers` format other apps use, so entries can be pasted from them:
 
 ```json
@@ -164,17 +171,45 @@ macOS). It uses the `mcpServers` format other apps use, so entries can be pasted
       "args": ["-y", "@modelcontextprotocol/server-filesystem", "/path/to/folder"],
       "env": { "SOME_TOKEN": "..." }
     },
+    "docs": { "type": "http", "url": "https://mcp.example.com/mcp" },
+    "tickets": {
+      "url": "https://tickets.example.com/mcp",
+      "headers": { "Authorization": "Bearer ${TICKETS_API_KEY}" }
+    },
+    "wiki": {
+      "url": "https://wiki.example.com/mcp",
+      "oauth": { "clientId": "abc123", "scopes": ["read"] }
+    },
     "old": { "command": "old-server", "disabled": true }
   }
 }
 ```
 
-Servers start when the app opens, through your login shell so PATH matches your terminal,
-from your home directory (or `cwd`). Each gets 60 seconds to start; one that fails shows its
-error and blocks nothing. Only stdio servers (with a `command`) are supported; entries with a
-`url` are listed as unsupported. **Settings → MCP servers** shows each server's status and
-tools, opens or reveals the config file, and reloads it (stopping every server first).
-Servers stop when the app quits.
+**Local servers** (`command`) start through your login shell so PATH matches your terminal,
+from your home directory (or `cwd`). **Remote servers** (`url`) are reached over Streamable
+HTTP; `"type": "sse"` (or a server that turns the first POST down) uses the older HTTP+SSE
+transport. `${VAR}` (and `${VAR:-default}`) in a URL or header value is read from the
+environment, including your login shell's, so API keys needn't sit in the file. Each server
+gets 60 seconds to start; one that fails shows its error and blocks nothing. Unknown keys are
+ignored and kept when the app writes the file. Servers stop when the app quits, and remote
+sessions are ended.
+
+**Signing in.** A remote server without an `Authorization` header that answers 401 shows
+**Needs sign-in** (and a pill in the header). **Sign in** finds its authorization server
+(the `WWW-Authenticate` challenge, then RFC 9728 resource metadata, then RFC 8414 or OpenID
+metadata), registers agent-rs as a client (RFC 7591) unless `oauth.clientId` is given (with
+`clientSecret` and `callbackPort` if the app you registered needs them), and
+opens the browser for an authorization-code + PKCE sign-in that comes back to
+`http://127.0.0.1:<random port>/callback`. Tokens are asked for that server only (RFC 8707
+`resource`), refreshed when they expire or are turned down, and kept per server in
+`mcp-auth.json` next to `mcp.json` (readable only by you, never in `mcp.json`). **Sign out**
+deletes them. A server whose refresh fails goes back to **Needs sign-in**; until then it
+offers no tools, and the model is told it's waiting for you.
+
+The settings page shows each server's status and tools and lets you add one (remote by URL,
+signing in, with an API key header or neither; local by command, arguments and environment
+variables), edit, turn off, reconnect, sign in or out, or remove it. It also opens or reveals
+the config file and reloads it (stopping every server first).
 
 Their tools reach the model as functions named `mcp__<server>__<tool>`. A call shows the
 server, tool and arguments, and waits for **Run** like a command; **Always allow** runs that

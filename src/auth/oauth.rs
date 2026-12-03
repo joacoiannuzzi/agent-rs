@@ -72,18 +72,42 @@ pub fn authorize_url(pkce: &Pkce, state: &str) -> String {
 /// Local HTTP listener that receives the browser redirect after sign-in.
 pub struct CallbackServer {
     listener: TcpListener,
+    /// The redirect's path, like `/auth/callback`.
+    path: String,
+    /// Shown in the browser once the code arrived.
+    success: String,
 }
 
 impl CallbackServer {
+    /// The ChatGPT sign-in's listener, on the port Codex's client id requires.
     pub fn bind() -> Result<Self, String> {
-        let listener = TcpListener::bind(("127.0.0.1", CALLBACK_PORT)).map_err(|e| {
+        Self::bind_loopback(
+            CALLBACK_PORT,
+            CALLBACK_PATH,
+            "You're signed in. You can close this tab and go back to agent-rs.",
+        )
+        .map_err(|e| {
             format!(
                 "Could not listen on port {CALLBACK_PORT} ({e}). \
                  Close any other Codex sign-in in progress and try again."
             )
-        })?;
-        listener.set_nonblocking(true).map_err(|e| e.to_string())?;
-        Ok(Self { listener })
+        })
+    }
+
+    /// Listens on 127.0.0.1:`port` (0 picks a free port) for a redirect to `path`.
+    pub fn bind_loopback(port: u16, path: &str, success: &str) -> std::io::Result<Self> {
+        let listener = TcpListener::bind(("127.0.0.1", port))?;
+        listener.set_nonblocking(true)?;
+        Ok(Self {
+            listener,
+            path: path.to_owned(),
+            success: success.to_owned(),
+        })
+    }
+
+    /// The port it listens on.
+    pub fn port(&self) -> u16 {
+        self.listener.local_addr().map_or(0, |addr| addr.port())
     }
 
     /// Blocks until the browser delivers an authorization code, the user cancels, or it times out.
@@ -102,7 +126,7 @@ impl CallbackServer {
             }
             match self.listener.accept() {
                 Ok((stream, _)) => {
-                    if let Some(result) = handle_callback(stream, expected_state) {
+                    if let Some(result) = self.handle_callback(stream, expected_state) {
                         return result;
                     }
                 }
@@ -113,10 +137,23 @@ impl CallbackServer {
             }
         }
     }
+
+    /// Handles one browser request. `None` means it wasn't the callback (e.g. a favicon request).
+    fn handle_callback(
+        &self,
+        stream: TcpStream,
+        expected_state: &str,
+    ) -> Option<Result<String, String>> {
+        handle_callback(stream, expected_state, &self.path, &self.success)
+    }
 }
 
-/// Handles one browser request. `None` means it wasn't the callback (e.g. a favicon request).
-fn handle_callback(mut stream: TcpStream, expected_state: &str) -> Option<Result<String, String>> {
+fn handle_callback(
+    mut stream: TcpStream,
+    expected_state: &str,
+    path: &str,
+    success: &str,
+) -> Option<Result<String, String>> {
     let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let mut buf = [0u8; 8192];
@@ -130,7 +167,7 @@ fn handle_callback(mut stream: TcpStream, expected_state: &str) -> Option<Result
         .to_owned();
     let url = Url::parse(&format!("http://localhost{target}")).ok()?;
 
-    if url.path() != CALLBACK_PATH {
+    if url.path() != path {
         respond(&mut stream, "404 Not Found", "Not found");
         return None;
     }
@@ -153,11 +190,7 @@ fn handle_callback(mut stream: TcpStream, expected_state: &str) -> Option<Result
     };
 
     match &result {
-        Ok(_) => respond(
-            &mut stream,
-            "200 OK",
-            "You're signed in. You can close this tab and go back to agent-rs.",
-        ),
+        Ok(_) => respond(&mut stream, "200 OK", success),
         Err(msg) => respond(&mut stream, "400 Bad Request", msg),
     }
     Some(result)

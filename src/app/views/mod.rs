@@ -7,6 +7,7 @@ pub mod context_meter;
 pub mod context_panel;
 pub mod header;
 pub mod login;
+pub mod mcp_dialog;
 pub mod mcp_settings;
 pub mod plan;
 pub mod preview;

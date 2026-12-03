@@ -15,6 +15,8 @@ use std::time::Duration;
 use tokio::sync::Mutex;
 
 pub use oauth::ORIGINATOR;
+/// Shared with MCP server sign-in, which runs its own OAuth flow.
+pub use oauth::{CallbackServer, generate_pkce, random_token};
 pub use tokens::{Account, Tokens};
 
 #[cfg(test)]

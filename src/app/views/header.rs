@@ -24,6 +24,8 @@ pub struct HeaderProps<'a> {
     /// The chosen theme; `None` follows the system.
     pub theme: Option<Theme>,
     pub workspace: WorkspaceProps<'a>,
+    /// MCP servers waiting for the user to sign in.
+    pub mcp_sign_in: Vec<&'a str>,
 }
 
 /// The open chat's folder and the folder choices saved in settings.
@@ -85,6 +87,7 @@ pub fn show(ui: &mut egui::Ui, props: HeaderProps<'_>) -> Option<Action> {
                 ui.add_space(4.0);
             }
             theme_picker(ui, props.theme, &mut action);
+            mcp_sign_in(ui, &props.mcp_sign_in, &mut action);
             let allowed = props.chat.map_or(0, |chat| {
                 chat.allowed_commands.len() + chat.allowed_tools.len()
             });
@@ -262,4 +265,27 @@ fn theme_picker(ui: &mut egui::Ui, current: Option<Theme>, action: &mut Option<A
                 }
             }
         });
+}
+
+/// A small pill when MCP servers wait for the user to sign in; it opens
+/// their settings.
+fn mcp_sign_in(ui: &mut egui::Ui, servers: &[&str], action: &mut Option<Action>) {
+    let text = match servers {
+        [] => return,
+        [one] => format!("Sign in to {one}"),
+        many => format!("{} MCP servers need sign-in", many.len()),
+    };
+    let color = super::mcp_settings::WAITING;
+    let button = egui::Button::new(RichText::new(text).size(12.5).color(color))
+        .fill(color.gamma_multiply(0.14))
+        .stroke(Stroke::NONE)
+        .corner_radius(CornerRadius::same(12));
+    if ui
+        .add(button)
+        .on_hover_text("These MCP servers offer no tools until you sign in.")
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
+    {
+        *action = Some(Action::OpenMcpSettings);
+    }
 }

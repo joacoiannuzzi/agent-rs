@@ -59,6 +59,28 @@ pub enum Action {
     OpenMcpConfig,
     /// Show the MCP config file in Finder or Explorer.
     RevealMcpConfig,
+    /// Open the settings window at the MCP servers page.
+    OpenMcpSettings,
+    /// Open the dialog that adds an MCP server.
+    AddMcpServer,
+    /// Open the dialog that edits an MCP server, by name.
+    EditMcpServer(String),
+    /// Save the add or edit dialog to the config file and connect.
+    SaveMcpServer,
+    /// Close the MCP dialog, cancelling a sign-in it waits on.
+    CloseMcpDialog,
+    /// Open the dialog that confirms removing an MCP server.
+    AskRemoveMcpServer(String),
+    RemoveMcpServer(String),
+    /// Turn an MCP server on or off in the config file.
+    SetMcpServerEnabled(String, bool),
+    /// Stop an MCP server and start it again.
+    ReconnectMcpServer(String),
+    /// Sign in to a remote MCP server in the browser.
+    SignInMcpServer(String),
+    CancelMcpSignIn(String),
+    /// Forget a remote MCP server's sign-in.
+    SignOutMcpServer(String),
 
     // Context
     /// Summarize the open chat so far, so the summary replaces it in the model's context.

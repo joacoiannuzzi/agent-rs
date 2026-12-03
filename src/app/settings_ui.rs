@@ -34,6 +34,8 @@ pub struct SettingsUi {
     pub zoom_draft: Option<i32>,
     /// An error to show in a dialog.
     pub alert: Option<Alert>,
+    /// The MCP server dialog over the settings window.
+    pub mcp_dialog: Option<super::mcp_form::McpDialog>,
 }
 
 /// A page of the settings window.
@@ -112,6 +114,9 @@ impl AgentApp {
                 mcp: self.backend.mcp(),
             };
             actions.extend(views::settings::show(ctx, &mut self.settings_ui, props));
+        }
+        if let Some(dialog) = &mut self.settings_ui.mcp_dialog {
+            actions.extend(views::mcp_dialog::show(ctx, dialog, self.backend.mcp()));
         }
         if let Some(alert) = &self.settings_ui.alert {
             actions.extend(views::settings::show_alert(ctx, alert));

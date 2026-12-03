@@ -7,6 +7,7 @@ mod context;
 mod context_analysis;
 mod hint;
 mod mcp;
+mod mcp_form;
 mod settings_ui;
 mod skills;
 mod state;
@@ -310,6 +311,18 @@ impl AgentApp {
             Action::ReloadMcp => self.reload_mcp(),
             Action::OpenMcpConfig => self.open_mcp_config(),
             Action::RevealMcpConfig => self.reveal_mcp_config(),
+            Action::OpenMcpSettings => self.open_mcp_settings(),
+            Action::AddMcpServer => self.add_mcp_server(),
+            Action::EditMcpServer(name) => self.edit_mcp_server(&name),
+            Action::SaveMcpServer => self.save_mcp_server(),
+            Action::CloseMcpDialog => self.close_mcp_dialog(),
+            Action::AskRemoveMcpServer(name) => self.ask_remove_mcp_server(name),
+            Action::RemoveMcpServer(name) => self.remove_mcp_server(&name),
+            Action::SetMcpServerEnabled(name, on) => self.set_mcp_server_enabled(&name, on),
+            Action::ReconnectMcpServer(name) => self.backend.mcp_mut().restart(&name),
+            Action::SignInMcpServer(name) => self.sign_in_mcp_server(name),
+            Action::CancelMcpSignIn(name) => self.backend.mcp_mut().cancel_sign_in(&name),
+            Action::SignOutMcpServer(name) => self.sign_out_mcp_server(&name),
             Action::CompactConversation => self.compact_current(),
             Action::ToggleContextPanel => self.toggle_context_panel(),
             Action::ShowMessage(index) => self.transcript.reveal(index),
@@ -352,6 +365,7 @@ impl AgentApp {
             || self.preview.is_some()
             || self.settings_ui.open
             || self.settings_ui.alert.is_some()
+            || self.settings_ui.mcp_dialog.is_some()
     }
 
     fn is_current_streaming(&self) -> bool {
@@ -430,6 +444,7 @@ impl AgentApp {
                         workdir: &workdir,
                         settings: &self.settings,
                     },
+                    mcp_sign_in: self.backend.mcp().needing_sign_in(),
                 };
                 actions.extend(views::header::show(ui, props));
             });
