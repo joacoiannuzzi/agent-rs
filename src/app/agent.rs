@@ -10,7 +10,9 @@ use serde_json::Value;
 use super::AgentApp;
 use crate::attachment::Attachment;
 use crate::codex::{ChatRequest, StreamEvent, TitleRequest, conversation_input};
-use crate::conversation::{Message, Part, Status, ToolKind, ToolRun, ToolState, WebSearch};
+use crate::conversation::{
+    Conversation, Message, Part, Status, ToolKind, ToolRun, ToolState, WebSearch,
+};
 use crate::tools;
 use crate::tools::files::{self, FileCall, FileOutput};
 use crate::tools::patch::{self, PatchOutput};
@@ -357,28 +359,33 @@ impl AgentApp {
     }
 
     pub(super) fn request_round(&mut self, chat_id: &str) {
-        let Some((model, freeform, parallel)) = self.current_model().map(|m| {
-            (
-                m.slug.clone(),
-                m.freeform_apply_patch,
-                m.parallel_tool_calls,
-            )
-        }) else {
-            self.finish_stream(Status::Failed("Choose a model to continue.".into()));
-            return;
-        };
         let Some(chat) = self.chats.get(chat_id) else {
             return;
         };
-        let request = ChatRequest {
-            model,
-            effort: self.settings.effort.clone(),
-            input: conversation_input(&chat.conversation),
-            tools: tools::specs(freeform),
-            parallel_tool_calls: parallel,
-            environment: self.environment(&self.workdir_for(Some(chat_id))),
+        let Some(request) = self.chat_request(Some(chat_id), &chat.conversation) else {
+            self.finish_stream(Status::Failed("Choose a model to continue.".into()));
+            return;
         };
         self.backend.send_chat(request);
+    }
+
+    /// The request a model round in this chat sends now (`chat_id` is `None`
+    /// for a new chat); `None` until a model is chosen. The context panel
+    /// measures the same request.
+    pub(super) fn chat_request(
+        &self,
+        chat_id: Option<&str>,
+        conversation: &Conversation,
+    ) -> Option<ChatRequest> {
+        let model = self.current_model()?;
+        Some(ChatRequest {
+            model: model.slug.clone(),
+            effort: self.settings.effort.clone(),
+            input: conversation_input(conversation),
+            tools: tools::specs(model.freeform_apply_patch),
+            parallel_tool_calls: model.parallel_tool_calls,
+            environment: self.environment(&self.workdir_for(chat_id)),
+        })
     }
 
     /// Asks the model to title a chat after its first full exchange, once per chat.

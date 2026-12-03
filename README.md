@@ -80,6 +80,7 @@ src/
     agent.rs         agent loop: model rounds, tool approval, results
     settings_ui.rs   settings window, text size, export/import, notifications
     context.rs       token usage, context meter, compaction
+    context_analysis.rs  what fills the context window: estimates per category and item
     workspace.rs     each chat's folder, approval shortcuts
     composer_state.rs  prompt history, attachments, Esc to stop
     transcript.rs    edit, regenerate and branch
@@ -87,7 +88,7 @@ src/
     state.rs         login, models, composer state
     theme.rs         colors, fonts, spacing
     views/           login, header, sidebar, chat (+ chat/: find, buttons, time),
-                     composer, attachments, context meter, settings
+                     composer, attachments, context meter and panel, settings
 ```
 
 ## Shell tool
@@ -158,7 +159,14 @@ Each finished reply shows the tokens it used (hover for cached and reasoning tok
 ring beside the model picker shows how full the model's context window was at the latest
 reply; it turns amber at 75% and red at 90%. The window comes from the model list
 (`context_window` scaled by `effective_context_window_percent`, as the Codex CLI does), or a
-per-model fallback in `codex/models.rs`. Click the ring to **Compact conversation**: the model
+per-model fallback in `codex/models.rs`.
+
+Click the ring for the **Context** panel: what fills the window, measured on the request the
+next round would send (system prompt and environment, tool definitions, your messages,
+attachments, replies, reasoning sent back, tool calls and results, the summary). Counts are
+estimates from text length (images at a fixed 765 tokens), scaled to match the tokens the
+last reply reported. It lists the largest items (**Show** scrolls the chat to one) and
+suggests what to do when the window is filling up. **Compact now** compacts: the model
 writes a handoff summary that replaces the older messages in what it is sent next (the
 transcript keeps them, with an *Earlier messages summarized* divider). Sending compacts
 automatically first once the latest reply passed 85% of the window. The summary is saved

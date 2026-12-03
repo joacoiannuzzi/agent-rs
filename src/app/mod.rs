@@ -4,6 +4,7 @@ mod action;
 mod agent;
 mod composer_state;
 mod context;
+mod context_analysis;
 mod settings_ui;
 mod state;
 mod theme;
@@ -283,6 +284,8 @@ impl AgentApp {
             Action::RevealChatsFolder => self.reveal_chats_folder(),
             Action::CloseAlert => self.close_alert(),
             Action::CompactConversation => self.compact_current(),
+            Action::ToggleContextPanel => self.toggle_context_panel(),
+            Action::ShowMessage(index) => self.transcript.reveal(index),
             // Workspace & tools
             Action::ChooseWorkdir => self.choose_workdir(),
             Action::SetWorkdir(dir) => self.set_workdir(dir),
@@ -478,6 +481,7 @@ impl eframe::App for AgentApp {
         let mut actions = match self.account.clone() {
             Some(account) => {
                 let mut actions = self.chat_ui(ui, &account);
+                actions.extend(self.context_panel(ui.ctx()));
                 if self.confirm_bypass {
                     actions.extend(views::bypass_dialog::show(ui.ctx()));
                 }

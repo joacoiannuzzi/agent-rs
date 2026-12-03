@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 use super::compact::summary_item;
 use crate::attachment::Attachment;
-use crate::conversation::{Conversation, Role, Status};
+use crate::conversation::{Conversation, Message, Role, Status};
 
 /// Context for the next request: every message, with assistant turns replayed
 /// from the items the API returned (reasoning, tool calls and their outputs).
@@ -17,25 +17,32 @@ pub fn conversation_input(conversation: &Conversation) -> Vec<Value> {
         .collect();
     let messages = conversation.messages();
     for message in &messages[conversation.summarized().min(messages.len())..] {
-        match message.role {
-            Role::User => input.push(user_item(&message.text(), &message.attachments)),
-            Role::Assistant => {
-                if matches!(message.status, Status::Failed(_)) {
-                    continue;
-                }
-                if message.items.is_empty() {
-                    // Saved before items were kept, or stopped before any item finished.
-                    let text = message.text();
-                    if !text.is_empty() {
-                        input.push(message_item("assistant", &text));
-                    }
+        input.extend(message_input(message));
+    }
+    input
+}
+
+/// The input items one message adds to the context; none for a failed reply.
+pub fn message_input(message: &Message) -> Vec<Value> {
+    match message.role {
+        Role::User => vec![user_item(&message.text(), &message.attachments)],
+        Role::Assistant => {
+            if matches!(message.status, Status::Failed(_)) {
+                return Vec::new();
+            }
+            if message.items.is_empty() {
+                // Saved before items were kept, or stopped before any item finished.
+                let text = message.text();
+                if text.is_empty() {
+                    Vec::new()
                 } else {
-                    input.extend(message.items.iter().filter_map(replay_item));
+                    vec![message_item("assistant", &text)]
                 }
+            } else {
+                message.items.iter().filter_map(replay_item).collect()
             }
         }
     }
-    input
 }
 
 pub fn message_item(role: &str, text: &str) -> Value {

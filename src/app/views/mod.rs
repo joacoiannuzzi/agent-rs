@@ -4,6 +4,7 @@ pub mod chat;
 pub mod chat_dialog;
 pub mod composer;
 pub mod context_meter;
+pub mod context_panel;
 pub mod header;
 pub mod login;
 pub mod preview;

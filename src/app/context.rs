@@ -5,6 +5,7 @@
 use eframe::egui;
 
 use super::AgentApp;
+use super::context_analysis::ContextPanel;
 use super::views::context_meter::{self, ContextMeter};
 use crate::backend::TaskId;
 use crate::chats::ChatId;
@@ -34,6 +35,8 @@ pub struct ContextState {
     job: Option<CompactJob>,
     /// Why the last compaction failed, until the next one starts.
     error: Option<String>,
+    /// The breakdown opened from the meter.
+    pub(super) panel: ContextPanel,
 }
 
 impl AgentApp {
@@ -146,7 +149,7 @@ impl AgentApp {
         context_meter::share(ctx, self.context_meter());
     }
 
-    fn context_meter(&self) -> Option<ContextMeter> {
+    pub(super) fn context_meter(&self) -> Option<ContextMeter> {
         let window = self.current_model()?.context_window();
         let id = self.current.as_deref();
         let conversation = id
@@ -167,6 +170,7 @@ impl AgentApp {
                 && self.context.job.is_none()
                 && conversation.is_some_and(|c| c.messages().len() > c.summarized()),
             error: self.context.error.clone(),
+            panel_open: self.context.panel.open,
         })
     }
 }
