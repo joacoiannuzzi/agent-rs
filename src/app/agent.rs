@@ -335,7 +335,7 @@ impl AgentApp {
                 Ok(call) => self
                     .backend
                     .run_file_tool(call_id.to_owned(), call, workdir),
-                Err(text) => self.on_file_tool_finished(call_id, FileOutput { ok: false, text }),
+                Err(text) => self.on_file_tool_finished(call_id, FileOutput::error(text)),
             },
             // Interface tools never wait for approval: `ui::open` set them up.
             ToolKind::Plan | ToolKind::Ask => {}
@@ -415,6 +415,7 @@ impl AgentApp {
                 run.exit_code = Some(if output.ok { 0 } else { 1 });
                 run.result = Some(output.for_model());
                 run.output = output.for_display();
+                run.image = output.image.clone().map(Box::new);
             }
         });
         self.advance_turn();
@@ -614,6 +615,7 @@ fn tool_run_from(item: &Value) -> Option<ToolRun> {
         auto_approved: false,
         auto_check: Default::default(),
         task: None,
+        image: None,
         name,
         arguments,
     };

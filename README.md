@@ -3,8 +3,8 @@
 A desktop chat app for AI agents, written in Rust with [egui](https://github.com/emilk/egui).
 It signs in with your ChatGPT account (the same OAuth login the Codex CLI uses) and chats
 through the ChatGPT Codex backend. The model can run shell commands and edit files with
-patches (Codex's `apply_patch` format), which you approve one by one, read files, list
-directories, search file contents, and search the web.
+patches (Codex's `apply_patch` format), which you approve one by one, read files, look at
+images, list directories, search file contents, and search the web.
 
 ## Run
 
@@ -87,6 +87,7 @@ src/
     shell.rs         exec_command: runs a command in your login shell
     patch.rs         apply_patch: parses and applies Codex-format patches
     files.rs         read_files, list_dir, grep_files: read-only, no approval
+    image.rs         view_image: shows the model an image file, no approval
     plan.rs          update_plan: the model's task checklist
     ask.rs           ask_user: a question with options to pick from
     ui.rs            tools the app answers itself (plan, ask): no approval
@@ -320,6 +321,16 @@ run without asking, even with approval on. They skip binary files, and the walki
 skip hidden directories, `.git`, `node_modules` and `target`. Relative paths start at the
 chat's folder. Note that the model can read any file your user account can,
 and what it reads is sent to the model.
+
+`view_image` lets the model look at an image file (a screenshot it took, an image it
+generated, a rendered page), like the Codex CLI's tool of the same name. It reads PNG,
+JPEG, GIF and WebP files up to 20 MB, also without asking, and sub-agents have it too.
+Images over 2048 pixels on a side are scaled down; GIFs are sent as still PNGs, and
+images still over 6 MB as JPEG. The image goes to the model inside the call's
+`function_call_output` (whose `output` the Responses API takes as text and image parts),
+and its card in the chat shows a thumbnail (click it for the full size). The image is
+saved with the chat and sent again with each round, like an attached one, until
+compacting replaces the message that holds it; the summary keeps only the call's text.
 
 ## Skills
 

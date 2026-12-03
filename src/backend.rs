@@ -306,10 +306,7 @@ impl Backend {
         let handle = self.rt.spawn(async move {
             let output = tokio::task::spawn_blocking(move || call.run(&dir))
                 .await
-                .unwrap_or_else(|e| FileOutput {
-                    ok: false,
-                    text: format!("The tool failed: {e}"),
-                });
+                .unwrap_or_else(|e| FileOutput::error(format!("The tool failed: {e}")));
             emit.send(BackendEvent::FileToolFinished { call_id, output });
         });
         self.tools.retain(|task| !task.is_finished());

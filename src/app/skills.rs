@@ -169,7 +169,7 @@ impl AgentApp {
         let skill = match skill {
             Ok(skill) => skill,
             Err(text) => {
-                return self.on_file_tool_finished(call_id, FileOutput { ok: false, text });
+                return self.on_file_tool_finished(call_id, FileOutput::error(text));
             }
         };
         let (call_id, tx, ctx) = (
@@ -179,8 +179,12 @@ impl AgentApp {
         );
         std::thread::spawn(move || {
             let output = match tool::load(&skill) {
-                Ok(text) => FileOutput { ok: true, text },
-                Err(text) => FileOutput { ok: false, text },
+                Ok(text) => FileOutput {
+                    ok: true,
+                    text,
+                    image: None,
+                },
+                Err(text) => FileOutput::error(text),
             };
             let _ = tx.send(Event::Loaded { call_id, output });
             ctx.request_repaint();

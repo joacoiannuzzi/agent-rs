@@ -824,6 +824,35 @@ mod tests {
     }
 
     #[test]
+    fn counts_viewed_images_as_tool_results() {
+        let mut c = Conversation::default();
+        c.push_user("look at the screenshot".into());
+        c.start_reply();
+        let reply = c.streaming_reply().unwrap();
+        reply.items = vec![json!({"type": "function_call", "call_id": "c1",
+                                  "name": "view_image", "arguments": "{\"path\":\"shot.png\"}"})];
+        reply.parts = serde_json::from_value(json!([{"Tool": {
+            "call_id": "c1", "name": "view_image", "arguments": "{}", "kind": "Read",
+            "command": "View image shot.png", "workdir": null, "state": "Finished",
+            "result": "Attached image /tmp/shot.png, 2×1 px.",
+            "image": {"name": "shot.png", "path": "/tmp/shot.png",
+                      "content": {"Image": {"mime": "image/png", "data": "AAAA"}}}}}]))
+        .unwrap();
+        reply.answer_tools();
+        c.finish_reply(Status::Done);
+        let analysis = Analysis::new(&request(&c, Vec::new()), &c, 100_000);
+
+        let output = analysis
+            .items
+            .iter()
+            .find(|i| i.category == Category::ToolResults)
+            .unwrap();
+        assert_eq!(output.label, "view_image output: shot.png");
+        assert!(output.tokens >= IMAGE_TOKENS);
+        assert_eq!(analysis.total(Category::Attachments), 0);
+    }
+
+    #[test]
     fn counts_the_summary_not_the_messages_it_replaces() {
         let mut c = Conversation::default();
         c.push_user("one".into());

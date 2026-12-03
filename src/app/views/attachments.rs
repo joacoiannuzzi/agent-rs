@@ -1,5 +1,6 @@
-//! Attachments: removable chips in the composer, and previews (image
-//! thumbnails, the first lines of text files) above user messages.
+//! Attachments: removable chips in the composer, previews (image
+//! thumbnails, the first lines of text files) above user messages, and the
+//! image a `view_image` call showed the model, on its tool card.
 
 use eframe::egui::{
     self, Align, CornerRadius, FontId, Layout, Margin, RichText, Sense, Vec2, vec2,
@@ -208,6 +209,16 @@ pub fn message_previews<'a>(
         },
     );
     clicked
+}
+
+/// The image a `view_image` call read, as a thumbnail on its tool card.
+/// Returns whether it was clicked, to show it in the preview window.
+pub fn tool_image(ui: &mut egui::Ui, image: &Attachment) -> bool {
+    let hover = image.path.as_deref().unwrap_or(&image.name);
+    image_preview(ui, image)
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(hover)
+        .clicked()
 }
 
 /// A skill invoked with `/name`: a compact chip; clicking it shows the instructions.

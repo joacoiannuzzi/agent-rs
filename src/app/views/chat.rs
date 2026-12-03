@@ -819,6 +819,12 @@ fn tool_card(
                 );
             }
             auto_note::show(ui, run);
+            if let Some(image) = &run.image {
+                ui.add_space(6.0);
+                if super::attachments::tool_image(ui, image) {
+                    action = Some(Action::OpenPreview(image.clone()));
+                }
+            }
 
             match run.state {
                 ToolState::Pending => {
