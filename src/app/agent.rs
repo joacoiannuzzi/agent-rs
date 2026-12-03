@@ -15,6 +15,7 @@ use crate::tools;
 use crate::tools::files::{self, FileCall, FileOutput};
 use crate::tools::patch::{self, PatchOutput};
 use crate::tools::shell::{self, ShellCall, ShellOutput};
+use crate::tools::ui;
 
 /// Model rounds allowed in one turn before it is cut short.
 const MAX_TOOL_ROUNDS: usize = 50;
@@ -29,6 +30,9 @@ impl AgentApp {
 
     pub(super) fn send_with_attachments(&mut self, text: String, attachments: Vec<Attachment>) {
         let text = text.trim().to_owned();
+        if self.answer_with_message(&text, &attachments) {
+            return;
+        }
         if (text.is_empty() && attachments.is_empty())
             || self.current_model().is_none()
             || self.is_current_streaming()
@@ -103,6 +107,7 @@ impl AgentApp {
             }
             StreamEvent::Item(item) => {
                 let mut pending = None;
+                let mut ui_call = None;
                 if let Some(reply) = self.streaming_reply() {
                     if let Some(search) = WebSearch::from_item(&item) {
                         reply.update_search(search);
@@ -111,9 +116,15 @@ impl AgentApp {
                         if run.state == ToolState::Pending {
                             pending = Some((run.call_id.clone(), run.kind));
                         }
+                        if matches!(run.kind, ToolKind::Plan | ToolKind::Ask) {
+                            ui_call = Some(run.clone());
+                        }
                         reply.parts.push(Part::Tool(run));
                     }
                     reply.items.push(item);
+                }
+                if let Some(run) = ui_call {
+                    self.open_ui_tool(&run);
                 }
                 match pending {
                     // Reading never needs approval.
@@ -257,6 +268,8 @@ impl AgentApp {
                     .run_file_tool(call_id.to_owned(), call, workdir),
                 Err(text) => self.on_file_tool_finished(call_id, FileOutput { ok: false, text }),
             },
+            // Interface tools never wait for approval: `ui::open` set them up.
+            ToolKind::Plan | ToolKind::Ask => {}
         }
     }
 
@@ -265,8 +278,8 @@ impl AgentApp {
             if run.state == ToolState::Pending {
                 run.state = ToolState::Denied;
                 let reason = match run.kind {
-                    ToolKind::Shell | ToolKind::Read => DENIED_COMMAND,
                     ToolKind::Patch => DENIED_PATCH,
+                    _ => DENIED_COMMAND,
                 };
                 run.result = Some(reason.to_owned());
             }
@@ -326,7 +339,7 @@ impl AgentApp {
 
     /// Moves the turn forward once the current round has streamed and every
     /// tool call in it has a result.
-    fn advance_turn(&mut self) {
+    pub(super) fn advance_turn(&mut self) {
         if self.backend.is_chatting() {
             return; // The round is still streaming; `Completed` comes back here.
         }
@@ -417,7 +430,7 @@ impl AgentApp {
         }
     }
 
-    fn streaming_reply(&mut self) -> Option<&mut Message> {
+    pub(super) fn streaming_reply(&mut self) -> Option<&mut Message> {
         let id = self.streaming.as_deref()?;
         self.chats.get_mut(id)?.conversation.streaming_reply()
     }
@@ -440,10 +453,11 @@ them first, so be careful with anything that changes files or settings"
             "Environment:\n- Operating system: {}\n- Shell: {}\n- Default working directory: {} \
 (the folder the user chose for this chat; commands and relative paths start here)\n\
 - Command approval: {approval}.\n- `read_files`, `list_dir` and `grep_files` only read and never need \
-approval; prefer them over shell commands for looking at files.",
+approval; prefer them over shell commands for looking at files.\n{}",
             std::env::consts::OS,
             shell::shell_name(),
-            workdir.display()
+            workdir.display(),
+            ui::GUIDANCE,
         )
     }
 }
@@ -476,7 +490,7 @@ fn tool_run_from(item: &Value) -> Option<ToolRun> {
         } else if files::NAMES.contains(&name.as_str()) {
             ToolKind::Read
         } else {
-            ToolKind::Shell
+            ui::kind_of(&name).unwrap_or(ToolKind::Shell)
         },
         custom,
         command: String::new(),
@@ -494,6 +508,7 @@ fn tool_run_from(item: &Value) -> Option<ToolRun> {
             run.kind = kind;
             run.command = command;
             run.workdir = workdir;
+            ui::open(&mut run);
         }
         Err(error) => {
             run.command = run.arguments.clone();
@@ -531,11 +546,16 @@ fn prepare(
             let call = FileCall::parse(name, arguments)?;
             Ok((ToolKind::Read, call.describe(), None))
         }
+        (name, false) if ui::NAMES.contains(&name) => {
+            let (kind, line) = ui::prepare(name, arguments)?;
+            Ok((kind, line, None))
+        }
         _ => Err(format!(
-            "Unknown tool `{name}`. The available tools are `{}`, `{}`, `{}`.",
+            "Unknown tool `{name}`. The available tools are `{}`, `{}`, `{}`, `{}`.",
             shell::NAME,
             patch::NAME,
-            files::NAMES.join("`, `")
+            files::NAMES.join("`, `"),
+            ui::NAMES.join("`, `")
         )),
     }
 }
@@ -593,6 +613,20 @@ mod tests {
         );
         let bad_read = json!({"type": "function_call", "call_id": "c7", "name": "list_dir", "arguments": "{\"nope\":1}"});
         assert_eq!(tool_run_from(&bad_read).unwrap().state, ToolState::Invalid);
+
+        let plan = json!({"type": "function_call", "call_id": "c8", "name": "update_plan",
+            "arguments": json!({"plan": [{"step": "a", "status": "in_progress"}]}).to_string()});
+        let run = tool_run_from(&plan).unwrap();
+        assert_eq!((run.kind, run.state), (ToolKind::Plan, ToolState::Finished));
+        assert_eq!(run.result.as_deref(), Some("Plan updated"));
+        let ask = json!({"type": "function_call", "call_id": "c9", "name": "ask_user",
+            "arguments": json!({"question": "Which?", "options": ["A", "B"]}).to_string()});
+        let run = tool_run_from(&ask).unwrap();
+        assert_eq!((run.kind, run.state), (ToolKind::Ask, ToolState::Asking));
+        let bad_ask = json!({"type": "function_call", "call_id": "c10", "name": "ask_user",
+            "arguments": json!({"question": "Which?", "options": ["A"]}).to_string()});
+        let run = tool_run_from(&bad_ask).unwrap();
+        assert_eq!((run.kind, run.state), (ToolKind::Ask, ToolState::Invalid));
 
         let message = json!({"type": "message", "role": "assistant", "content": []});
         assert!(tool_run_from(&message).is_none());

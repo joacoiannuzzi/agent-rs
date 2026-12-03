@@ -75,6 +75,9 @@ src/
     shell.rs         exec_command: runs a command in your login shell
     patch.rs         apply_patch: parses and applies Codex-format patches
     files.rs         read_files, list_dir, grep_files: read-only, no approval
+    plan.rs          update_plan: the model's task checklist
+    ask.rs           ask_user: a question with options to pick from
+    ui.rs            tools the app answers itself (plan, ask): no approval
   app/
     mod.rs           AgentApp: state, events, actions
     agent.rs         agent loop: model rounds, tool approval, results
@@ -83,11 +86,13 @@ src/
     workspace.rs     each chat's folder, approval shortcuts
     composer_state.rs  prompt history, attachments, Esc to stop
     transcript.rs    edit, regenerate and branch
+    ui_tools.rs      pinned plan, answering questions, 1–4 shortcuts
     action.rs        actions views emit
     state.rs         login, models, composer state
     theme.rs         colors, fonts, spacing
     views/           login, header, sidebar, chat (+ chat/: find, buttons, time),
-                     composer, attachments, context meter, settings
+                     composer, attachments, context meter, settings,
+                     plan (pinned list and transcript note), question card
 ```
 
 ## Shell tool
@@ -106,6 +111,19 @@ the model picks another `workdir`, with no stdin and a 120-second timeout (the m
 for up to 10 minutes). Their output shows in the chat as it arrives. The model sees up to 16 KB of output; longer output keeps its start
 and end. A turn stops after 50 rounds of tool calls. **Stop** ends the turn and kills any
 running command.
+
+## Plans and questions
+
+For tasks with several steps the model keeps a plan with `update_plan` (the Codex CLI's
+tool): a checklist pinned above the composer, with "3 of 5 done" in its header. Click the
+header to fold it, or × to hide it until the model changes it; it also goes away once every
+step is done and the reply has ended. The transcript shows a one-line note at each update.
+The plan is saved with the chat.
+
+When the model needs a decision it calls `ask_user`: the reply pauses on a card with one
+button per option (and an *Other…* field if the model allows it). Click an option, press
+1–4 while the message box is empty, or send a message to answer in your own words. Stopping
+the reply leaves the question unanswered.
 
 ## Folders
 

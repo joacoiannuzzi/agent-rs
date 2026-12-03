@@ -199,7 +199,7 @@ impl AgentApp {
             .map_or(0, |reply| {
                 reply
                     .tools()
-                    .filter(|run| run.state == ToolState::Pending)
+                    .filter(|run| matches!(run.state, ToolState::Pending | ToolState::Asking))
                     .count()
             });
         Attention { streaming, pending }
@@ -253,13 +253,15 @@ impl AgentApp {
             .messages()
             .last()?
             .tools()
-            .filter(|run| run.state == ToolState::Pending)
+            .filter(|run| matches!(run.state, ToolState::Pending | ToolState::Asking))
             .last()?;
         let what = run.command.lines().next().unwrap_or_default();
-        Some((
-            "Approval needed".into(),
-            shorten(&format!("{}: {what}", chat.title)),
-        ))
+        let summary = if run.state == ToolState::Asking {
+            "Question for you"
+        } else {
+            "Approval needed"
+        };
+        Some((summary.into(), shorten(&format!("{}: {what}", chat.title))))
     }
 }
 

@@ -6,7 +6,9 @@ pub mod composer;
 pub mod context_meter;
 pub mod header;
 pub mod login;
+pub mod plan;
 pub mod preview;
+pub mod question;
 pub mod settings;
 pub mod sidebar;
 

@@ -15,6 +15,8 @@ use crate::settings::Settings;
 pub struct ComposerProps<'a> {
     /// A reply is streaming; the button becomes Stop.
     pub busy: bool,
+    /// The reply waits on a question; sending answers it.
+    pub answering: bool,
     /// Sending is possible (a model is selected).
     pub ready: bool,
     pub models: &'a ModelsState,
@@ -89,7 +91,12 @@ pub fn show(
                         }))
                         .desired_rows(1)
                         .hint_text(
-                            RichText::new("Message agent-rs").color(theme::muted(ui.visuals())),
+                            RichText::new(if props.answering {
+                                "Type your answer, or pick an option above"
+                            } else {
+                                "Message agent-rs"
+                            })
+                            .color(theme::muted(ui.visuals())),
                         )
                         .desired_width(ui.available_width() - button_size - 8.0)
                         .show(ui);
@@ -110,8 +117,8 @@ pub fn show(
                     } else {
                         let can_send = props.ready
                             && (!composer.text.trim().is_empty() || composer.has_attachments());
-                        let send =
-                            round_button(ui, "↑", button_size, can_send).on_hover_text("Send");
+                        let send = round_button(ui, "↑", button_size, can_send)
+                            .on_hover_text(if props.answering { "Answer" } else { "Send" });
                         if can_send && (send.clicked() || enter) {
                             action = Some(send_action(composer));
                         }
