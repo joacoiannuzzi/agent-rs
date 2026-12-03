@@ -7,7 +7,8 @@
 
 use serde_json::Value;
 
-use super::{AgentJob, Update, auto_check, read_mode};
+use super::calls::auto_check;
+use super::{AgentJob, Update, read_mode};
 use crate::codex::CodexClient;
 use crate::mcp::{McpTool, PREFIX};
 use crate::permissions::{CallKind, CallReview, PermissionMode};

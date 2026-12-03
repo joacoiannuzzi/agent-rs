@@ -114,7 +114,8 @@ src/
     diff.rs          line diff (Myers), unified hunks, per-file diffs
   tasks/
     mod.rs           background tasks: status, unread output, news for the model
-    agent.rs         sub-agents: their own model loop, calls checked by the approval mode
+    agent.rs         sub-agents: their own model loop, rounds, the final report
+    agent/calls.rs   running a sub-agent's tool calls, checked by the approval mode
     agent/extras.rs  MCP tools and load_skill for sub-agents
   skills/
     mod.rs           finding skill folders (SKILL.md), project over user
