@@ -195,6 +195,7 @@ pub fn message_previews<'a>(
                 let response = match &attachment.content {
                     AttachmentContent::Image { .. } => image_preview(ui, attachment),
                     AttachmentContent::Text(text) => text_card(ui, attachment, text),
+                    AttachmentContent::Skill(_) => skill_chip(ui, attachment),
                 };
                 let hover = attachment.path.as_deref().unwrap_or(&attachment.name);
                 let response = response
@@ -207,6 +208,31 @@ pub fn message_previews<'a>(
         },
     );
     clicked
+}
+
+/// A skill invoked with `/name`: a compact chip; clicking it shows the instructions.
+fn skill_chip(ui: &mut egui::Ui, attachment: &Attachment) -> egui::Response {
+    let p = theme::palette(ui.visuals());
+    egui::Frame::new()
+        .fill(p.surface)
+        .stroke(theme::border(ui.visuals()))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(Margin::symmetric(10, 5))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.add(
+                    egui::Label::new(RichText::new("Skill:").small().color(p.muted))
+                        .selectable(false),
+                );
+                ui.add(
+                    egui::Label::new(RichText::new(&attachment.name).small().strong())
+                        .selectable(false),
+                );
+            });
+        })
+        .response
+        .interact(Sense::click())
 }
 
 /// The image fitted to `MESSAGE_IMAGE`, or a placeholder while it decodes.

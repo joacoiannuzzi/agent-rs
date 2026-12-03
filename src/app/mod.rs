@@ -7,6 +7,7 @@ mod context;
 mod context_analysis;
 mod hint;
 mod settings_ui;
+mod skills;
 mod state;
 mod theme;
 mod transcript;
@@ -72,6 +73,8 @@ pub struct AgentApp {
     transcript: views::chat::TranscriptState,
     /// The guessed next message shown in the empty message box.
     hint: hint::HintState,
+    /// Skills found for the open chat's folder.
+    skills: skills::SkillsState,
 }
 
 impl AgentApp {
@@ -113,6 +116,7 @@ impl AgentApp {
             context: context::ContextState::default(),
             transcript: Default::default(),
             hint: Default::default(),
+            skills: skills::SkillsState::new(cc.egui_ctx.clone()),
         }
     }
 
@@ -311,6 +315,8 @@ impl AgentApp {
             Action::BranchFrom(index) => self.branch_from(index),
             Action::AnswerQuestion { call_id, answer } => self.answer_question(&call_id, &answer),
             Action::DismissPlan(id) => self.dismiss_plan(&id),
+            Action::RefreshSkills => self.refresh_skills(),
+            Action::SetSkillEnabled(name, on) => self.set_skill_enabled(name, on),
         }
     }
 
@@ -444,6 +450,7 @@ impl AgentApp {
                         .as_deref()
                         .and_then(|id| self.chats.get(id))
                         .map_or(&[], |chat| chat.conversation.messages()),
+                    skills: self.skills.enabled(&self.settings.disabled_skills),
                 };
                 actions.extend(views::composer::show(ui, &mut self.composer, props));
             });
@@ -494,6 +501,7 @@ impl eframe::App for AgentApp {
         for event in self.backend.poll() {
             self.handle_event(event);
         }
+        self.poll_skills();
         self.notify_changes(ui.ctx(), attention);
         let preference = theme_preference(self.settings.theme);
         if ui.ctx().options(|o| o.theme_preference) != preference {

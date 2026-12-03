@@ -25,7 +25,11 @@ impl AgentApp {
         let Some(prompt) = conversation.prompt_for(index) else {
             return;
         };
-        let text = messages[prompt].text();
+        // A skill attached with `/name` is attached again.
+        let text = crate::skills::prompt::command_text(
+            &messages[prompt].text(),
+            &messages[prompt].attachments,
+        );
         self.resend_from(prompt, text);
     }
 

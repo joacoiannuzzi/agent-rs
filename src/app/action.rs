@@ -103,4 +103,9 @@ pub enum Action {
     },
     /// Hide a chat's pinned plan until the model updates it.
     DismissPlan(String),
+    // Skills
+    /// Look for skills again.
+    RefreshSkills,
+    /// Turn a skill on or off, by name.
+    SetSkillEnabled(String, bool),
 }

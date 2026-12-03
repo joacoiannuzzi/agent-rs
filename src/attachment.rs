@@ -30,6 +30,9 @@ pub enum AttachmentContent {
     Image { mime: String, data: String },
     /// A text file's contents.
     Text(String),
+    /// A skill the user invoked with `/name`: its instructions and files, as
+    /// `load_skill` returns them. `name` is the skill's name, `path` its SKILL.md.
+    Skill(String),
 }
 
 impl Attachment {
@@ -41,7 +44,7 @@ impl Attachment {
     pub fn data_url(&self) -> Option<String> {
         match &self.content {
             AttachmentContent::Image { mime, data } => Some(format!("data:{mime};base64,{data}")),
-            AttachmentContent::Text(_) => None,
+            AttachmentContent::Text(_) | AttachmentContent::Skill(_) => None,
         }
     }
 
@@ -49,14 +52,19 @@ impl Attachment {
     pub fn image_bytes(&self) -> Option<Vec<u8>> {
         match &self.content {
             AttachmentContent::Image { data, .. } => STANDARD.decode(data).ok(),
-            AttachmentContent::Text(_) => None,
+            AttachmentContent::Text(_) | AttachmentContent::Skill(_) => None,
         }
     }
 
-    /// The file inlined as a fenced block under its path, for the message text.
+    /// The file inlined as a fenced block under its path, or a skill's
+    /// instructions in a labeled block, for the message text.
     pub fn inline_text(&self) -> Option<String> {
-        let AttachmentContent::Text(text) = &self.content else {
-            return None;
+        let text = match &self.content {
+            AttachmentContent::Text(text) => text,
+            AttachmentContent::Skill(loaded) => {
+                return Some(crate::skills::prompt::inline(&self.name, loaded));
+            }
+            AttachmentContent::Image { .. } => return None,
         };
         let label = self.path.as_deref().unwrap_or(&self.name);
         let fence = "`".repeat(longest_backtick_run(text).max(2) + 1);

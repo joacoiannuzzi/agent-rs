@@ -42,6 +42,7 @@ pub enum Section {
     #[default]
     Appearance,
     Chats,
+    Skills,
     Notifications,
     Shortcuts,
     About,
@@ -100,6 +101,12 @@ impl AgentApp {
                 settings: &self.settings,
                 models: &self.models,
                 chats_dir: self.chats.dir(),
+                skills: views::skills_settings::SkillsProps {
+                    catalog: &self.skills.catalog,
+                    scanning: self.skills.scanning,
+                    workdir: self.skills.scanned.as_deref(),
+                    disabled: &self.settings.disabled_skills,
+                },
             };
             actions.extend(views::settings::show(ctx, &mut self.settings_ui, props));
         }

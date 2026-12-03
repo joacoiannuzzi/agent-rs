@@ -13,6 +13,7 @@ use crate::codex::{ChatRequest, StreamEvent, TitleRequest, conversation_input};
 use crate::conversation::{
     Conversation, Message, Part, Status, ToolKind, ToolRun, ToolState, WebSearch,
 };
+use crate::skills;
 use crate::tools;
 use crate::tools::files::{self, FileCall, FileOutput};
 use crate::tools::patch::{self, PatchOutput};
@@ -31,6 +32,7 @@ impl AgentApp {
     }
 
     pub(super) fn send_with_attachments(&mut self, text: String, attachments: Vec<Attachment>) {
+        let (text, attachments) = self.expand_skill_command(text, attachments);
         let text = text.trim().to_owned();
         if self.answer_with_message(&text, &attachments) {
             return;
@@ -265,6 +267,9 @@ impl AgentApp {
                 let dir = command_dir(&run, &workdir);
                 self.backend.run_patch(call_id.to_owned(), run.command, dir);
             }
+            ToolKind::Read if run.name == skills::tool::NAME => {
+                self.run_load_skill(call_id, &run.arguments)
+            }
             ToolKind::Read => match FileCall::parse(&run.name, &run.arguments) {
                 Ok(call) => self
                     .backend
@@ -393,11 +398,13 @@ impl AgentApp {
         conversation: &Conversation,
     ) -> Option<ChatRequest> {
         let model = self.current_model()?;
+        let mut tools = tools::specs(model.freeform_apply_patch);
+        tools.extend(self.skill_tools());
         Some(ChatRequest {
             model: model.slug.clone(),
             effort: self.settings.effort.clone(),
             input: conversation_input(conversation),
-            tools: tools::specs(model.freeform_apply_patch),
+            tools,
             parallel_tool_calls: model.parallel_tool_calls,
             environment: self.environment(&self.workdir_for(chat_id)),
         })
@@ -458,7 +465,7 @@ them first, so be careful with anything that changes files or settings"
         } else {
             "on. The user sees each command and patch and approves it before it runs"
         };
-        format!(
+        let environment = format!(
             "Environment:\n- Operating system: {}\n- Shell: {}\n- Default working directory: {} \
 (the folder the user chose for this chat; commands and relative paths start here)\n\
 - Command approval: {approval}.\n- `read_files`, `list_dir` and `grep_files` only read and never need \
@@ -467,7 +474,8 @@ approval; prefer them over shell commands for looking at files.\n{}",
             shell::shell_name(),
             workdir.display(),
             ui::GUIDANCE,
-        )
+        );
+        environment + &self.skills_environment()
     }
 }
 
@@ -496,7 +504,7 @@ fn tool_run_from(item: &Value) -> Option<ToolRun> {
         call_id: item["call_id"].as_str()?.to_owned(),
         kind: if name == patch::NAME {
             ToolKind::Patch
-        } else if files::NAMES.contains(&name.as_str()) {
+        } else if files::NAMES.contains(&name.as_str()) || name == skills::tool::NAME {
             ToolKind::Read
         } else {
             ui::kind_of(&name).unwrap_or(ToolKind::Shell)
@@ -554,6 +562,10 @@ fn prepare(
         (name, false) if files::NAMES.contains(&name) => {
             let call = FileCall::parse(name, arguments)?;
             Ok((ToolKind::Read, call.describe(), None))
+        }
+        (skills::tool::NAME, false) => {
+            let name = skills::tool::parse(arguments)?;
+            Ok((ToolKind::Read, skills::tool::describe(&name), None))
         }
         (name, false) if ui::NAMES.contains(&name) => {
             let (kind, line) = ui::prepare(name, arguments)?;
@@ -639,5 +651,19 @@ mod tests {
 
         let message = json!({"type": "message", "role": "assistant", "content": []});
         assert!(tool_run_from(&message).is_none());
+    }
+
+    #[test]
+    fn reads_load_skill_calls() {
+        let item = json!({"type": "function_call", "call_id": "s1", "name": "load_skill",
+                          "arguments": "{\"name\":\"pdf\"}"});
+        let run = tool_run_from(&item).unwrap();
+        assert_eq!(
+            (run.kind, run.state, run.command.as_str()),
+            (ToolKind::Read, ToolState::Pending, "Load skill pdf")
+        );
+        let bad = json!({"type": "function_call", "call_id": "s2", "name": "load_skill", "arguments": "{}"});
+        let run = tool_run_from(&bad).unwrap();
+        assert_eq!((run.kind, run.state), (ToolKind::Read, ToolState::Invalid));
     }
 }

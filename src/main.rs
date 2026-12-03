@@ -9,6 +9,7 @@ mod codex;
 mod conversation;
 mod fs_util;
 mod settings;
+mod skills;
 mod tools;
 
 use eframe::egui;

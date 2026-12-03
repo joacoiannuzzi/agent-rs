@@ -79,6 +79,11 @@ src/
     plan.rs          update_plan: the model's task checklist
     ask.rs           ask_user: a question with options to pick from
     ui.rs            tools the app answers itself (plan, ask): no approval
+  skills/
+    mod.rs           finding skill folders (SKILL.md), project over user
+    frontmatter.rs   forgiving SKILL.md frontmatter reader
+    tool.rs          load_skill: a skill's instructions and files, no approval
+    prompt.rs        skills list for the model, /name commands
   app/
     mod.rs           AgentApp: state, events, actions
     agent.rs         agent loop: model rounds, tool approval, results
@@ -90,11 +95,13 @@ src/
     composer_state.rs  prompt history, attachments, Esc to stop
     transcript.rs    edit, regenerate and branch
     ui_tools.rs      pinned plan, answering questions, 1–4 shortcuts
+    skills.rs        skill scans off the UI thread, on/off, load_skill runs
     action.rs        actions views emit
     state.rs         login, models, composer state
     theme.rs         colors, fonts, spacing
     views/           login, header, sidebar, chat (+ chat/: find, buttons, time),
-                     composer, attachments, context meter and panel, settings,
+                     composer (+ skill_picker: the / menu), attachments,
+                     context meter and panel, settings (+ skills_settings),
                      plan (pinned list and transcript note), question card
 ```
 
@@ -144,6 +151,20 @@ run without asking, even with approval on. They skip binary files, and the walki
 skip hidden directories, `.git`, `node_modules` and `target`. Relative paths start at the
 chat's folder. Note that the model can read any file your user account can,
 and what it reads is sent to the model.
+
+## Skills
+
+Skills are folders with a `SKILL.md` (YAML frontmatter with a `name` and `description`,
+then Markdown instructions) and optional reference files, as used by Claude Code and Codex.
+agent-rs looks one level deep in `~/.agents/skills`, `~/.claude/skills` and
+`~/.codex/skills`, and in the chat folder's `.agents/skills` and `.claude/skills`; a project
+skill replaces a user skill with the same name. The model sees a short list of the skills
+that are on and loads one with `load_skill` (read-only, no approval), which returns the
+instructions and the absolute paths of the skill's files for `read_files`. Type `/` at the
+start of a message to pick a skill: `/name rest of message` sends the skill's instructions
+with the message, shown as a **Skill** chip. **Settings → Skills** lists what was found,
+turns skills on or off, shows folders that couldn't be read, and looks again with
+**Refresh**; skills are also looked for again when the chat's folder changes.
 
 ## Session
 

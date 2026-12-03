@@ -24,6 +24,8 @@ pub struct Settings {
     pub recent_workdirs: Vec<PathBuf>,
     /// After a reply, guess the next message and show it in the empty message box.
     pub suggest_next: bool,
+    /// Names of skills turned off in Settings; every other skill found is on.
+    pub disabled_skills: Vec<String>,
 }
 
 impl Default for Settings {
@@ -38,6 +40,7 @@ impl Default for Settings {
             default_workdir: None,
             recent_workdirs: Vec::new(),
             suggest_next: true,
+            disabled_skills: Vec::new(),
         }
     }
 }

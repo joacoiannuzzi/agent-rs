@@ -129,6 +129,7 @@ impl AgentApp {
         let typing_elsewhere = ctx.memory(|m| m.focused().is_some_and(|id| id != composer));
         let escape = !typing_elsewhere
             && !egui::Popup::is_any_open(ctx)
+            && !super::views::skill_picker::is_open(ctx)
             && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
         escape.then_some(Action::DenyTool(call_id))
     }
