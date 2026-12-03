@@ -9,6 +9,8 @@ pub mod login;
 pub mod preview;
 pub mod settings;
 pub mod sidebar;
+pub mod skill_picker;
+pub mod skills_settings;
 
 use eframe::egui;
 

@@ -88,4 +88,10 @@ pub enum Action {
     Regenerate(usize),
     /// Open a new chat holding a copy of the messages up to and including this index.
     BranchFrom(usize),
+
+    // Skills
+    /// Look for skills again.
+    RefreshSkills,
+    /// Turn a skill on or off, by name.
+    SetSkillEnabled(String, bool),
 }

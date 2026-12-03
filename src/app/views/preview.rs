@@ -160,7 +160,9 @@ pub fn show(ctx: &egui::Context, attachment: &Attachment) -> bool {
             ui.add_space(10.0);
             match &attachment.content {
                 AttachmentContent::Image { .. } => image_body(ui, attachment, bounds),
-                AttachmentContent::Text(text) => text_body(ui, text, bounds),
+                AttachmentContent::Text(text) | AttachmentContent::Skill(text) => {
+                    text_body(ui, text, bounds)
+                }
             }
         });
     close || response.should_close()

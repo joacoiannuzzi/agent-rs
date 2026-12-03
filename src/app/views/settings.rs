@@ -17,6 +17,7 @@ pub struct SettingsProps<'a> {
     pub models: &'a ModelsState,
     /// Where chats are saved, if anywhere.
     pub chats_dir: Option<&'a Path>,
+    pub skills: super::skills_settings::SkillsProps<'a>,
 }
 
 /// The settings window: a list of sections on the left, the chosen one on the right.
@@ -59,6 +60,9 @@ pub fn show(ctx: &egui::Context, state: &mut SettingsUi, props: SettingsProps<'_
                             match state.section {
                                 Section::Appearance => appearance(ui, state, &props, &mut actions),
                                 Section::Chats => chats(ui, &props, &mut actions),
+                                Section::Skills => {
+                                    super::skills_settings::show(ui, &props.skills, &mut actions)
+                                }
                                 Section::Notifications => notifications(ui, &props, &mut actions),
                                 Section::Shortcuts => shortcuts(ui),
                                 Section::About => about(ui, &props, &mut actions),
@@ -80,6 +84,7 @@ fn nav(ui: &mut egui::Ui, section: &mut Section) {
     for (choice, label) in [
         (Section::Appearance, "Appearance"),
         (Section::Chats, "Chats"),
+        (Section::Skills, "Skills"),
         (Section::Notifications, "Notifications"),
         (Section::Shortcuts, "Keyboard shortcuts"),
         (Section::About, "About"),

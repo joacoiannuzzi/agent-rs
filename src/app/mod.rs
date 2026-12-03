@@ -5,6 +5,7 @@ mod agent;
 mod composer_state;
 mod context;
 mod settings_ui;
+mod skills;
 mod state;
 mod theme;
 mod transcript;
@@ -67,6 +68,8 @@ pub struct AgentApp {
     context: context::ContextState,
     /// Find bar, message being edited and scrolling in the chat view.
     transcript: views::chat::TranscriptState,
+    /// Skills found for the open chat's folder.
+    skills: skills::SkillsState,
 }
 
 impl AgentApp {
@@ -107,6 +110,7 @@ impl AgentApp {
             settings_ui: settings_ui::SettingsUi::default(),
             context: context::ContextState::default(),
             transcript: Default::default(),
+            skills: skills::SkillsState::new(cc.egui_ctx.clone()),
         }
     }
 
@@ -295,6 +299,8 @@ impl AgentApp {
             Action::EditMessage { index, text } => self.edit_message(index, text),
             Action::Regenerate(index) => self.regenerate(index),
             Action::BranchFrom(index) => self.branch_from(index),
+            Action::RefreshSkills => self.refresh_skills(),
+            Action::SetSkillEnabled(name, on) => self.set_skill_enabled(name, on),
         }
     }
 
@@ -419,6 +425,7 @@ impl AgentApp {
                         .as_deref()
                         .and_then(|id| self.chats.get(id))
                         .map_or(&[], |chat| chat.conversation.messages()),
+                    skills: self.skills.enabled(&self.settings.disabled_skills),
                 };
                 actions.extend(views::composer::show(ui, &mut self.composer, props));
             });
@@ -469,6 +476,7 @@ impl eframe::App for AgentApp {
         for event in self.backend.poll() {
             self.handle_event(event);
         }
+        self.poll_skills();
         self.notify_changes(ui.ctx(), attention);
         let preference = theme_preference(self.settings.theme);
         if ui.ctx().options(|o| o.theme_preference) != preference {

@@ -4,13 +4,14 @@ use std::sync::Arc;
 use eframe::egui::{self, CornerRadius, Margin, RichText, vec2};
 
 use super::attachments::{self, ChipClick};
-use super::centered_column;
 use super::sidebar::title_case;
+use super::{centered_column, skill_picker};
 use crate::app::action::Action;
 use crate::app::state::{Composer, ModelsState};
 use crate::app::theme::{self, Icon};
 use crate::conversation::Message;
 use crate::settings::Settings;
+use crate::skills::Skill;
 
 pub struct ComposerProps<'a> {
     /// A reply is streaming; the button becomes Stop.
@@ -22,6 +23,8 @@ pub struct ComposerProps<'a> {
     pub bypass_permissions: bool,
     /// The open chat's messages, for prompt history.
     pub messages: &'a [Message],
+    /// Skills that are on, for the `/` menu.
+    pub skills: Vec<&'a Skill>,
 }
 
 /// The composer's text field.
@@ -37,12 +40,17 @@ pub fn show(
     let mut action = None;
     let input_id = input_id();
     take_dropped_and_pasted(ui, composer);
-    composer.browse_history(ui, props.messages);
+    // While the skills menu shows, it gets the arrow keys and Enter.
+    let picking = skill_picker::is_open(ui.ctx());
+    if !picking {
+        composer.browse_history(ui, props.messages);
+    }
 
     // Enter sends; Shift+Enter falls through to the text edit as a newline.
     // `consume_key` ignores extra Shift, so Shift is checked here first.
     let has_focus = ui.memory(|m| m.has_focus(input_id));
     let enter = has_focus
+        && !picking
         && ui.input_mut(|i| {
             !i.modifiers.shift && i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
         });
@@ -79,7 +87,7 @@ pub fn show(
                     // (`TextEdit::margin` is ignored once a frame is set, so the frame carries it.)
                     let row = ui.text_style_height(&egui::TextStyle::Body);
                     let pad = ((button_size - row) / 2.0).max(0.0);
-                    let output = egui::TextEdit::multiline(&mut composer.text)
+                    let text_edit = egui::TextEdit::multiline(&mut composer.text)
                         .id(input_id)
                         .frame(egui::Frame::NONE.inner_margin(Margin {
                             left: 0,
@@ -91,8 +99,8 @@ pub fn show(
                         .hint_text(
                             RichText::new("Message agent-rs").color(theme::muted(ui.visuals())),
                         )
-                        .desired_width(ui.available_width() - button_size - 8.0)
-                        .show(ui);
+                        .desired_width(ui.available_width() - button_size - 8.0);
+                    let output = skill_picker::show(ui, text_edit, &props.skills);
                     composer.galley = Some(output.galley.clone());
                     let edit = output.response.response;
                     if composer.focus {

@@ -22,6 +22,8 @@ pub struct Settings {
     pub default_workdir: Option<PathBuf>,
     /// Folders chosen for chats, most recent first.
     pub recent_workdirs: Vec<PathBuf>,
+    /// Names of skills turned off in Settings; every other skill found is on.
+    pub disabled_skills: Vec<String>,
 }
 
 impl Default for Settings {
@@ -35,6 +37,7 @@ impl Default for Settings {
             notifications: true,
             default_workdir: None,
             recent_workdirs: Vec::new(),
+            disabled_skills: Vec::new(),
         }
     }
 }
