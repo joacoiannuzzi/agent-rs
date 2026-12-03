@@ -48,4 +48,8 @@ pub enum Action {
     RevealChatsFolder,
     /// Close the error dialog.
     CloseAlert,
+
+    // Context
+    /// Summarize the open chat so far, so the summary replaces it in the model's context.
+    CompactConversation,
 }

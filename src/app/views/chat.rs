@@ -63,6 +63,7 @@ pub fn show(
                             }
                         }
                     }
+                    super::context_meter::after_message(ui, conversation, index);
                     ui.add_space(18.0);
                 }
             });

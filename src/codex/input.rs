@@ -2,13 +2,20 @@
 
 use serde_json::{Value, json};
 
+use super::compact::summary_item;
 use crate::conversation::{Conversation, Role, Status};
 
 /// Context for the next request: every message, with assistant turns replayed
 /// from the items the API returned (reasoning, tool calls and their outputs).
+/// Messages a compaction summary covers are replaced by that summary.
 pub fn conversation_input(conversation: &Conversation) -> Vec<Value> {
-    let mut input = Vec::new();
-    for message in conversation.messages() {
+    let mut input: Vec<Value> = conversation
+        .compaction()
+        .map(|c| summary_item(&c.summary))
+        .into_iter()
+        .collect();
+    let messages = conversation.messages();
+    for message in &messages[conversation.summarized().min(messages.len())..] {
         match message.role {
             Role::User => input.push(message_item("user", &message.text())),
             Role::Assistant => {
@@ -130,6 +137,34 @@ mod tests {
         );
         assert_eq!(input[5]["type"], "custom_tool_call_output");
         assert_eq!(input[6], message_item("assistant", "Two files."));
+    }
+
+    #[test]
+    fn summary_replaces_older_messages() {
+        let mut c = Conversation::default();
+        for (question, answer) in [("one", "1"), ("two", "2")] {
+            c.push_user(question.into());
+            c.start_reply();
+            c.streaming_reply().unwrap().push_text(answer);
+            c.finish_reply(Status::Done);
+        }
+        c.compact("They counted to one.".into(), 2);
+        c.push_user("three".into());
+
+        let input = conversation_input(&c);
+        assert_eq!(input.len(), 4);
+        assert_eq!(input[0], summary_item("They counted to one."));
+        assert!(
+            input[0]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .ends_with("They counted to one.")
+        );
+        assert_eq!(input[1], message_item("user", "two"));
+        assert_eq!(input[2], message_item("assistant", "2"));
+        assert_eq!(input[3], message_item("user", "three"));
+        // The transcript still has every message.
+        assert_eq!(c.messages().len(), 5);
     }
 
     #[test]

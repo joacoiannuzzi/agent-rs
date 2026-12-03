@@ -2,6 +2,7 @@
 
 mod action;
 mod agent;
+mod context;
 mod settings_ui;
 mod state;
 mod theme;
@@ -55,6 +56,8 @@ pub struct AgentApp {
     composer: Composer,
     md_cache: CommonMarkCache,
     settings_ui: settings_ui::SettingsUi,
+    /// Compaction in progress, if any.
+    context: context::ContextState,
 }
 
 impl AgentApp {
@@ -91,6 +94,7 @@ impl AgentApp {
             },
             md_cache: CommonMarkCache::default(),
             settings_ui: settings_ui::SettingsUi::default(),
+            context: context::ContextState::default(),
         }
     }
 
@@ -163,6 +167,7 @@ impl AgentApp {
                 self.finish_stream(Status::Failed(reason.clone()));
                 self.sign_out(Some(reason));
             }
+            BackendEvent::Compacted { id, result } => self.on_compacted(id, result),
         }
     }
 
@@ -262,6 +267,7 @@ impl AgentApp {
             Action::ImportChat => self.import_chat(),
             Action::RevealChatsFolder => self.reveal_chats_folder(),
             Action::CloseAlert => self.close_alert(),
+            Action::CompactConversation => self.compact_current(),
         }
     }
 
@@ -346,6 +352,7 @@ impl AgentApp {
                 actions.extend(views::header::show(ui, props));
             });
 
+        self.share_context_meter(ui.ctx());
         egui::Panel::bottom("composer")
             .frame(egui::Frame::new().fill(palette.panel).inner_margin(Margin {
                 left: 16,

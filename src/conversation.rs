@@ -3,6 +3,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::codex::Usage;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Role {
     User,
@@ -139,6 +141,9 @@ pub struct Message {
     #[serde(default)]
     pub items: Vec<Value>,
     pub status: Status,
+    /// Tokens the reply used, as the server reported (assistant turns only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<Usage>,
     // Chats saved before messages had parts.
     #[serde(default, skip_serializing, rename = "text")]
     legacy_text: String,
@@ -153,6 +158,7 @@ impl Message {
             parts,
             items: Vec::new(),
             status,
+            usage: None,
             legacy_text: String::new(),
             legacy_reasoning: String::new(),
         }
@@ -282,14 +288,52 @@ impl Message {
     }
 }
 
+/// A summary that stands in for the oldest messages when the model is sent
+/// the conversation. The transcript keeps every message.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Compaction {
+    pub summary: String,
+    /// How many messages, from the start, the summary replaces.
+    pub upto: usize,
+}
+
 #[derive(Default, Serialize, Deserialize)]
 pub struct Conversation {
     messages: Vec<Message>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    compaction: Option<Compaction>,
 }
 
 impl Conversation {
     pub fn messages(&self) -> &[Message] {
         &self.messages
+    }
+
+    pub fn compaction(&self) -> Option<&Compaction> {
+        self.compaction.as_ref()
+    }
+
+    /// Replaces the first `upto` messages with `summary` in the model's context.
+    pub fn compact(&mut self, summary: String, upto: usize) {
+        let upto = upto.min(self.messages.len());
+        self.compaction = Some(Compaction { summary, upto });
+    }
+
+    /// Messages the current summary replaces (0 without one).
+    pub fn summarized(&self) -> usize {
+        self.compaction.as_ref().map_or(0, |c| c.upto)
+    }
+
+    /// How full the context was at the latest reply, in tokens. Unknown when no
+    /// reply since the last compaction has reported usage.
+    pub fn context_tokens(&self) -> Option<u64> {
+        let since = self.summarized();
+        self.messages
+            .iter()
+            .enumerate()
+            .rev()
+            .take_while(|(index, _)| *index >= since)
+            .find_map(|(_, message)| message.usage.map(|u| u.context_tokens))
     }
 
     pub fn is_empty(&self) -> bool {
@@ -434,6 +478,33 @@ mod tests {
                 done: true
             })]
         );
+    }
+
+    #[test]
+    fn keeps_usage_and_summary_when_saved() {
+        let mut c = Conversation::default();
+        c.push_user("hi".into());
+        c.start_reply();
+        c.streaming_reply().unwrap().usage = Some(Usage {
+            input_tokens: 10,
+            output_tokens: 2,
+            context_tokens: 12,
+            requests: 1,
+            ..Default::default()
+        });
+        c.finish_reply(Status::Done);
+        assert_eq!(c.context_tokens(), Some(12));
+        c.compact("They said hi.".into(), 99);
+        assert_eq!(c.summarized(), 2, "clamped to the message count");
+
+        let saved = serde_json::to_string(&c).unwrap();
+        let restored: Conversation = serde_json::from_str(&saved).unwrap();
+        assert_eq!(restored.compaction(), c.compaction());
+        assert_eq!(restored.messages()[1].usage, c.messages()[1].usage);
+        // Chats saved before usage and compaction existed still load.
+        let old: Conversation =
+            serde_json::from_str(r#"{"messages":[{"role":"User","status":"Done"}]}"#).unwrap();
+        assert!(old.compaction().is_none() && old.messages()[0].usage.is_none());
     }
 
     #[test]

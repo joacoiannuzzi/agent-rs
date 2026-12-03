@@ -65,6 +65,8 @@ src/
     export.rs        Markdown and JSON export, JSON import
   codex/
     input.rs         conversation to Responses API input items
+    compact.rs       conversation summaries that replace older messages
+    usage.rs         token usage per reply
     client.rs        /responses streaming and /models against chatgpt.com/backend-api/codex
     sse.rs           server-sent events decoding
     models.rs        model list parsing
@@ -76,6 +78,7 @@ src/
     mod.rs           AgentApp: state, events, actions
     agent.rs         agent loop: model rounds, tool approval, results
     settings_ui.rs   settings window, text size, export/import, notifications
+    context.rs       token usage, context meter, compaction
     action.rs        actions views emit
     state.rs         login, models, composer state
     theme.rs         colors, fonts, spacing
@@ -134,6 +137,18 @@ new chat. Chats stay on disk after signing out.
 and where chats are saved. With notifications on, a reply that finishes or a command that
 needs approval while the window is in the background shows a system notification and asks
 for attention in the Dock or taskbar.
+
+## Context
+
+Each finished reply shows the tokens it used (hover for cached and reasoning tokens). The
+ring beside the model picker shows how full the model's context window was at the latest
+reply; it turns amber at 75% and red at 90%. The window comes from the model list
+(`context_window` scaled by `effective_context_window_percent`, as the Codex CLI does), or a
+per-model fallback in `codex/models.rs`. Click the ring to **Compact conversation**: the model
+writes a handoff summary that replaces the older messages in what it is sent next (the
+transcript keeps them, with an *Earlier messages summarized* divider). Sending compacts
+automatically first once the latest reply passed 85% of the window. The summary is saved
+with the chat.
 
 ## Caveat
 

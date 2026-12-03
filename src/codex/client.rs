@@ -2,6 +2,7 @@ use futures_util::StreamExt;
 use reqwest::{RequestBuilder, Response, StatusCode};
 use serde_json::{Value, json};
 
+use super::compact::{COMPACT_PROMPT, CompactRequest, clean_summary};
 use super::input::message_item;
 use super::models::{ModelInfo, parse_models};
 use super::sse::{self, SseDecoder, StreamEvent};
@@ -132,6 +133,30 @@ impl CodexClient {
             .ok_or_else(|| ApiError::Message("The model returned an empty title.".into()))
     }
 
+    /// Asks the model for a handoff summary of a conversation, without tools.
+    pub async fn summarize_conversation(
+        &self,
+        request: CompactRequest,
+    ) -> Result<String, ApiError> {
+        let body = self.request_body(
+            COMPACT_PROMPT,
+            &request.model,
+            request.effort.as_deref(),
+            request.input(),
+            &[],
+            false,
+        );
+        let mut text = String::new();
+        self.stream(&body, |event| {
+            if let StreamEvent::Text(delta) = event {
+                text.push_str(&delta);
+            }
+        })
+        .await?;
+        clean_summary(&text)
+            .ok_or_else(|| ApiError::Message("The model returned an empty summary.".into()))
+    }
+
     /// Posts a Responses request and feeds its events to `on_event` until a terminal one.
     async fn stream(
         &self,
@@ -149,14 +174,12 @@ impl CodexClient {
 
         let mut decoder = SseDecoder::default();
         let mut handle = |payload: String| -> Result<bool, ApiError> {
-            match sse::parse_payload(&payload).map_err(ApiError::Message)? {
-                Some(event) => {
-                    let done = event.is_terminal();
-                    on_event(event);
-                    Ok(done)
-                }
-                None => Ok(false),
+            let mut done = false;
+            for event in sse::parse_payload(&payload).map_err(ApiError::Message)? {
+                done |= event.is_terminal();
+                on_event(event);
             }
+            Ok(done)
         };
 
         let mut stream = resp.bytes_stream();
@@ -454,6 +477,71 @@ mod tests {
                 .unwrap()
                 .starts_with("GET /models?client_version=")
         );
+    }
+
+    #[tokio::test]
+    async fn reports_usage_then_completion() {
+        let (base, _) = serve_once(
+            "200 OK",
+            "text/event-stream",
+            vec![
+                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Hi\"}\n\n",
+                "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":40,\"output_tokens\":2,\"total_tokens\":42}}}\n\n",
+            ],
+        )
+        .await;
+        let mut events = Vec::new();
+        client(&base)
+            .stream_chat(
+                ChatRequest {
+                    model: "m".into(),
+                    effort: None,
+                    input: vec![],
+                    tools: vec![],
+                    parallel_tool_calls: false,
+                    environment: String::new(),
+                },
+                |e| events.push(e),
+            )
+            .await
+            .unwrap();
+        assert_eq!(events.len(), 3);
+        assert!(matches!(&events[1], StreamEvent::Usage(u) if u.context_tokens == 42));
+        assert_eq!(events[2], StreamEvent::Completed);
+    }
+
+    #[tokio::test]
+    async fn summarizes_with_compact_prompt_and_no_tools() {
+        let (base, request) = serve_once(
+            "200 OK",
+            "text/event-stream",
+            vec![
+                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"## Goals\\n- ship \"}\n\n",
+                "data: {\"type\":\"response.completed\",\"response\":{}}\n\n",
+            ],
+        )
+        .await;
+        let summary = client(&base)
+            .summarize_conversation(CompactRequest {
+                model: "gpt-test".into(),
+                effort: Some("low".into()),
+                transcript: "[User]\nship it".into(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(summary, "## Goals\n- ship");
+
+        let raw = request.await.unwrap();
+        let body: Value = serde_json::from_str(&raw[raw.find("\r\n\r\n").unwrap() + 4..]).unwrap();
+        assert_eq!(body["input"][0]["content"][0]["text"], COMPACT_PROMPT);
+        assert!(
+            body["input"][1]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("[User]\nship it")
+        );
+        assert_eq!(body["tools"], json!([]));
+        assert_eq!(body["reasoning"], json!({ "effort": "low" }));
     }
 
     #[tokio::test]
