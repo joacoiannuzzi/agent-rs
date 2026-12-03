@@ -250,6 +250,32 @@ pub enum Icon {
     Pencil,
     Copy,
     Trash,
+    ChevronRight,
+    Folder,
+    /// A git branch: two commits on a line and one forking off.
+    Branch,
+    /// A git commit: a dot on a line.
+    Commit,
+    /// Plus over minus, for uncommitted changes.
+    Diff,
+    Laptop,
+    Terminal,
+    /// A speech bubble.
+    Chat,
+    /// A four-pointed star, for the model.
+    Sparkle,
+    /// A dial, for reasoning effort.
+    Gauge,
+    Shield,
+    /// A power plug, for MCP servers.
+    Plug,
+    File,
+    /// Three lines with bullets, for a plan.
+    List,
+    /// A robot head, for sub-agents.
+    Bot,
+    /// A pulse line, for activity.
+    Pulse,
 }
 
 /// A square, frameless icon button that shows a rounded fill on hover.
@@ -405,6 +431,235 @@ pub fn paint_icon(ui: &Ui, icon: Icon, c: Pos2, size: f32, color: Color32) {
                 stroke,
             );
         }
+        Icon::ChevronRight => {
+            let w = s * 0.3;
+            let h = s * 0.55;
+            painter.line(
+                vec![
+                    pos2(c.x - w, c.y - h),
+                    pos2(c.x + w, c.y),
+                    pos2(c.x - w, c.y + h),
+                ],
+                stroke,
+            );
+        }
+        Icon::Folder => {
+            let top = c.y - s * 0.62;
+            let body = Rect::from_min_max(
+                pos2(c.x - s * 0.85, top + s * 0.28),
+                pos2(c.x + s * 0.85, c.y + s * 0.7),
+            );
+            painter.rect_stroke(
+                body,
+                CornerRadius::same(2),
+                stroke,
+                egui::StrokeKind::Inside,
+            );
+            painter.line(
+                vec![
+                    pos2(body.left() + 0.7, body.top()),
+                    pos2(body.left() + 0.7, top + 1.0),
+                    pos2(c.x - s * 0.2, top + 1.0),
+                    pos2(c.x, body.top()),
+                ],
+                stroke,
+            );
+        }
+        Icon::Branch => {
+            let r = s * 0.2;
+            let a = pos2(c.x - s * 0.4, c.y - s * 0.62);
+            let b = pos2(c.x - s * 0.4, c.y + s * 0.62);
+            let d = pos2(c.x + s * 0.45, c.y - s * 0.38);
+            painter.circle_stroke(a, r, stroke);
+            painter.circle_stroke(b, r, stroke);
+            painter.circle_stroke(d, r, stroke);
+            painter.vline(a.x, (a.y + r)..=(b.y - r), stroke);
+            let points: Vec<Pos2> = (0..=10)
+                .map(|i| {
+                    let t = i as f32 / 10.0;
+                    let p0 = pos2(d.x, d.y + r);
+                    let p1 = pos2(d.x, c.y + s * 0.25);
+                    let p2 = pos2(a.x, c.y + s * 0.3);
+                    let u = 1.0 - t;
+                    pos2(
+                        u * u * p0.x + 2.0 * u * t * p1.x + t * t * p2.x,
+                        u * u * p0.y + 2.0 * u * t * p1.y + t * t * p2.y,
+                    )
+                })
+                .collect();
+            painter.line(points, stroke);
+        }
+        Icon::Commit => {
+            let r = s * 0.36;
+            painter.circle_stroke(c, r, stroke);
+            painter.hline((c.x - s * 0.95)..=(c.x - r), c.y, stroke);
+            painter.hline((c.x + r)..=(c.x + s * 0.95), c.y, stroke);
+        }
+        Icon::Diff => {
+            let y = c.y - s * 0.3;
+            painter.hline((c.x - s * 0.5)..=(c.x + s * 0.5), y, stroke);
+            painter.vline(c.x, (y - s * 0.5)..=(y + s * 0.5), stroke);
+            painter.hline((c.x - s * 0.5)..=(c.x + s * 0.5), c.y + s * 0.65, stroke);
+        }
+        Icon::Laptop => {
+            let screen = Rect::from_min_max(
+                pos2(c.x - s * 0.7, c.y - s * 0.65),
+                pos2(c.x + s * 0.7, c.y + s * 0.35),
+            );
+            painter.rect_stroke(
+                screen,
+                CornerRadius::same(2),
+                stroke,
+                egui::StrokeKind::Inside,
+            );
+            painter.hline((c.x - s * 0.95)..=(c.x + s * 0.95), c.y + s * 0.65, stroke);
+        }
+        Icon::Terminal => {
+            let r = Rect::from_center_size(c, vec2(size * 0.95, size * 0.8));
+            painter.rect_stroke(r, CornerRadius::same(3), stroke, egui::StrokeKind::Inside);
+            let x = r.left() + s * 0.35;
+            painter.line(
+                vec![
+                    pos2(x, c.y - s * 0.28),
+                    pos2(x + s * 0.3, c.y),
+                    pos2(x, c.y + s * 0.28),
+                ],
+                stroke,
+            );
+            painter.hline((c.x)..=(c.x + s * 0.4), c.y + s * 0.28, stroke);
+        }
+        Icon::Chat => {
+            let r = Rect::from_min_max(
+                pos2(c.x - s * 0.85, c.y - s * 0.7),
+                pos2(c.x + s * 0.85, c.y + s * 0.4),
+            );
+            painter.rect_stroke(r, CornerRadius::same(4), stroke, egui::StrokeKind::Inside);
+            painter.line(
+                vec![
+                    pos2(c.x - s * 0.45, r.bottom() - 0.5),
+                    pos2(c.x - s * 0.55, c.y + s * 0.85),
+                    pos2(c.x - s * 0.05, r.bottom() - 0.5),
+                ],
+                stroke,
+            );
+        }
+        Icon::Sparkle => {
+            let (o, i) = (s * 0.9, s * 0.22);
+            let points = vec![
+                pos2(c.x, c.y - o),
+                pos2(c.x + i, c.y - i),
+                pos2(c.x + o, c.y),
+                pos2(c.x + i, c.y + i),
+                pos2(c.x, c.y + o),
+                pos2(c.x - i, c.y + i),
+                pos2(c.x - o, c.y),
+                pos2(c.x - i, c.y - i),
+            ];
+            painter.add(egui::Shape::closed_line(points, stroke));
+        }
+        Icon::Gauge => {
+            let center = c + vec2(0.0, s * 0.3);
+            let r = s * 0.85;
+            let points: Vec<Pos2> = (0..=16)
+                .map(|i| {
+                    let a = std::f32::consts::PI * (1.0 + i as f32 / 16.0);
+                    center + vec2(a.cos(), a.sin()) * r
+                })
+                .collect();
+            painter.line(points, stroke);
+            let needle = vec2(0.55, -0.75).normalized() * r * 0.7;
+            painter.line_segment([center, center + needle], stroke);
+            painter.circle_filled(center, 1.6, color);
+        }
+        Icon::Shield => {
+            painter.add(egui::Shape::closed_line(
+                vec![
+                    pos2(c.x, c.y - s * 0.85),
+                    pos2(c.x + s * 0.72, c.y - s * 0.55),
+                    pos2(c.x + s * 0.65, c.y + s * 0.15),
+                    pos2(c.x, c.y + s * 0.85),
+                    pos2(c.x - s * 0.65, c.y + s * 0.15),
+                    pos2(c.x - s * 0.72, c.y - s * 0.55),
+                ],
+                stroke,
+            ));
+        }
+        Icon::Plug => {
+            let body = Rect::from_min_max(
+                pos2(c.x - s * 0.55, c.y - s * 0.35),
+                pos2(c.x + s * 0.55, c.y + s * 0.3),
+            );
+            painter.rect_stroke(
+                body,
+                CornerRadius::same(3),
+                stroke,
+                egui::StrokeKind::Inside,
+            );
+            for dx in [-0.25, 0.25] {
+                painter.vline(c.x + s * dx, (c.y - s * 0.85)..=body.top(), stroke);
+            }
+            painter.vline(c.x, body.bottom()..=(c.y + s * 0.9), stroke);
+        }
+        Icon::File => {
+            let (l, r) = (c.x - s * 0.6, c.x + s * 0.6);
+            let (t, b) = (c.y - s * 0.85, c.y + s * 0.85);
+            let fold = s * 0.4;
+            painter.add(egui::Shape::closed_line(
+                vec![
+                    pos2(l, t),
+                    pos2(r - fold, t),
+                    pos2(r, t + fold),
+                    pos2(r, b),
+                    pos2(l, b),
+                ],
+                stroke,
+            ));
+            painter.line(
+                vec![
+                    pos2(r - fold, t),
+                    pos2(r - fold, t + fold),
+                    pos2(r, t + fold),
+                ],
+                stroke,
+            );
+        }
+        Icon::List => {
+            for dy in [-0.55, 0.0, 0.55] {
+                let y = c.y + s * dy;
+                painter.circle_filled(pos2(c.x - s * 0.7, y), 1.3, color);
+                painter.hline((c.x - s * 0.3)..=(c.x + s * 0.85), y, stroke);
+            }
+        }
+        Icon::Bot => {
+            let head = Rect::from_min_max(
+                pos2(c.x - s * 0.75, c.y - s * 0.4),
+                pos2(c.x + s * 0.75, c.y + s * 0.75),
+            );
+            painter.rect_stroke(
+                head,
+                CornerRadius::same(4),
+                stroke,
+                egui::StrokeKind::Inside,
+            );
+            painter.vline(c.x, (c.y - s * 0.8)..=head.top(), stroke);
+            painter.circle_filled(pos2(c.x, c.y - s * 0.85), 1.3, color);
+            for dx in [-0.3, 0.3] {
+                painter.circle_filled(pos2(c.x + s * dx, c.y + s * 0.15), 1.4, color);
+            }
+        }
+        Icon::Pulse => {
+            painter.line(
+                vec![
+                    pos2(c.x - s * 0.95, c.y),
+                    pos2(c.x - s * 0.45, c.y),
+                    pos2(c.x - s * 0.2, c.y - s * 0.65),
+                    pos2(c.x + s * 0.15, c.y + s * 0.65),
+                    pos2(c.x + s * 0.4, c.y),
+                    pos2(c.x + s * 0.95, c.y),
+                ],
+                stroke,
+            );
+        }
         Icon::Moon => {
             // A crescent: the outer arc of one circle and the inner arc of another.
             let r = s * 0.78;
@@ -470,6 +725,8 @@ pub fn menu_item(ui: &mut Ui, icon: Option<Icon>, label: &str, selected: bool) -
     // a menu's available width is unbounded while it sizes itself.
     let width = (galley.size().x + icon_space + 44.0).max(ui.min_rect().width());
     let (rect, response) = ui.allocate_exact_size(vec2(width, 30.0), Sense::click());
+    response
+        .widget_info(|| egui::WidgetInfo::selected(egui::Role::MenuItem, true, selected, label));
     // Close here rather than relying on the menu's close-on-click, which only
     // sees pointer clicks and misses keyboard and accessibility activation.
     if response.clicked() {
@@ -593,6 +850,93 @@ pub fn toggle_switch(ui: &mut Ui, on: &mut bool) -> Response {
 fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
     let mix = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
     Color32::from_rgb(mix(a.r(), b.r()), mix(a.g(), b.g()), mix(a.b(), b.b()))
+}
+
+/// Lays out `text` on one line (cut short with an ellipsis past
+/// `max_width`), leaving uncolored text for the painter to color: the
+/// theme's text color override would otherwise win over it.
+pub fn plain_galley(
+    ui: &Ui,
+    text: impl Into<egui::WidgetText>,
+    max_width: f32,
+) -> Arc<egui::Galley> {
+    let mut style = (**ui.style()).clone();
+    style.visuals.override_text_color = None;
+    text.into().into_galley_impl(
+        ui.ctx(),
+        &style,
+        egui::text::TextWrapping::from_wrap_mode_and_width(egui::TextWrapMode::Truncate, max_width),
+        TextStyle::Body.into(),
+        egui::Align::Center,
+    )
+}
+
+/// A small, quiet button: a soft rounded fill that darkens on hover. For
+/// secondary actions inside panels (Compact, Stop, Sign in…).
+pub fn soft_button(ui: &mut Ui, text: &str) -> Response {
+    soft_button_enabled(ui, text, true)
+}
+
+/// [`soft_button`] that can be greyed out.
+pub fn soft_button_enabled(ui: &mut Ui, text: &str, enabled: bool) -> Response {
+    let galley = plain_galley(ui, RichText::new(text).size(12.5), f32::INFINITY);
+    let size = vec2(galley.size().x + 20.0, 24.0);
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(size, sense);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, text));
+    if ui.is_rect_visible(rect) {
+        let p = palette(ui.visuals());
+        let fill = if !enabled {
+            p.row_hover.gamma_multiply(0.6)
+        } else if response.is_pointer_button_down_on() || response.hovered() {
+            p.row_selected
+        } else {
+            p.row_hover
+        };
+        ui.painter().rect_filled(rect, CornerRadius::same(7), fill);
+        let color = if enabled {
+            p.strong
+        } else {
+            p.muted.gamma_multiply(0.55)
+        };
+        let pos = rect.center() - galley.size() / 2.0;
+        ui.painter().galley(pos, galley, color);
+    }
+    if enabled {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    }
+}
+
+/// A small colored dot then `text`, as one widget: a status at a glance.
+/// The text is `color` when `tint_text`, otherwise muted.
+pub fn status_label(ui: &mut Ui, text: &str, color: Color32, tint_text: bool) -> Response {
+    let p = palette(ui.visuals());
+    let text_color = if tint_text { color } else { p.muted };
+    let galley = plain_galley(ui, RichText::new(text).size(12.0), f32::INFINITY);
+    let dot = 6.0;
+    let gap = 6.0;
+    let size = vec2(dot + gap + galley.size().x, galley.size().y.max(dot));
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
+    if ui.is_rect_visible(rect) {
+        ui.painter().circle_filled(
+            pos2(rect.left() + dot / 2.0, rect.center().y),
+            dot / 2.0,
+            color,
+        );
+        let pos = pos2(
+            rect.left() + dot + gap,
+            rect.center().y - galley.size().y / 2.0,
+        );
+        ui.painter().galley(pos, galley, text_color);
+    }
+    response
 }
 
 /// A small rounded label with a tinted background, for statuses and kinds.

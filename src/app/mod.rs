@@ -488,13 +488,14 @@ impl AgentApp {
         if self.settings.inspector_open {
             egui::Panel::right("inspector")
                 .resizable(true)
-                .default_size(300.0)
-                .size_range(240.0..=480.0)
-                .frame(
-                    egui::Frame::new()
-                        .fill(palette.sidebar)
-                        .inner_margin(Margin::symmetric(10, 8)),
-                )
+                .default_size(320.0)
+                .size_range(260.0..=480.0)
+                .frame(egui::Frame::new().fill(palette.panel).inner_margin(Margin {
+                    left: 10,
+                    right: 4,
+                    top: 6,
+                    bottom: 6,
+                }))
                 .show(ui, |ui| actions.extend(self.inspector(ui)));
         }
 

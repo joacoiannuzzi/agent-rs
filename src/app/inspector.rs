@@ -9,6 +9,8 @@ use super::views::inspector::{self, InspectorProps};
 
 impl AgentApp {
     pub(super) fn inspector(&mut self, ui: &mut egui::Ui) -> Vec<Action> {
+        // The panel shows what fills the context; measured only when the chat changed.
+        self.refresh_analysis();
         let workdir = self.current_workdir();
         let meter = self.context_meter();
         let git = self.git.get(&workdir).cloned();
@@ -25,6 +27,11 @@ impl AgentApp {
             workdir: &workdir,
             default_workdir: self.settings.default_workdir.as_deref(),
             meter,
+            analysis: self.context.panel.analysis(),
+            models: match &self.models {
+                super::state::ModelsState::Ready(models) => models.as_slice(),
+                _ => &[],
+            },
             tasks: chat_id.map_or_else(Vec::new, |id| self.tasks.for_chat(id).collect()),
             plan: chat.and_then(|chat| chat.plan.as_ref()),
             mcp_servers: self.backend.mcp().servers(),

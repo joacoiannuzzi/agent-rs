@@ -371,12 +371,23 @@ for attention in the Dock or taskbar.
 ## Conversation info
 
 The panel button at the right of the header shows the **Conversation info** panel beside
-the chat: the conversation (times, messages, model, effort, approval mode), token usage,
-tool calls and the files patches changed (click one to scroll to it), how full the context
-window is (with **Compact** and **Details…**), background tasks (output, reports, **Stop**),
-the plan and recent tool calls, and where the chat works: the folder with its git branch,
-changes and last commit, the system, MCP servers, skills and always-allowed commands. Each
-section folds; the panel's width and whether it is shown are remembered.
+the chat, in flat sections of icon rows:
+
+- **Session**: the chat, how its turn is going, and the model, reasoning effort and
+  approval mode, each a menu to change it; tiles for the input, output and requests used.
+- **Context**: how full the window is, as a bar split by what fills it with a color legend
+  (system prompt, tool definitions, your messages, replies, tool calls and results…), with
+  **Compact** and **Details**.
+- **Background tasks** (output, reports, **Stop**) and the **Plan**, when there are any.
+- **Environment**: the folder (a menu to reveal it, copy its path, change it or use it for
+  new chats), its git branch, uncommitted changes and last commit, and the system.
+- **Activity**: tool calls by kind, the files patches changed and the latest calls (click
+  one to scroll to it).
+- **MCP servers** (click one to reconnect, turn it off or edit it), **Skills** and
+  always-allowed commands.
+
+Each section folds when you click its heading; the panel's width and whether it is shown
+are remembered.
 
 ## Context
 

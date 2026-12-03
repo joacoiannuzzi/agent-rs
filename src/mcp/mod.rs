@@ -161,6 +161,51 @@ pub struct Server {
     sign_in: Option<SignInTask>,
 }
 
+#[cfg(test)]
+impl Server {
+    /// A local server in `status` with no tools, for UI tests elsewhere.
+    pub fn for_test(name: &str, status: ServerStatus) -> Self {
+        Self {
+            name: name.into(),
+            status,
+            tools: Vec::new(),
+            config: ServerConfig {
+                name: name.into(),
+                transport: Transport::Stdio(StdioConfig {
+                    command: "true".into(),
+                    ..StdioConfig::default()
+                }),
+                disabled: false,
+                remote: false,
+                location: "true".into(),
+            },
+            signed_in: false,
+            sign_in_error: None,
+            sign_in_url: None,
+            connection: None,
+            generation: 0,
+            challenge: Challenge::default(),
+            sign_in: None,
+        }
+    }
+
+    /// Adds a tool called `name`, under its function name.
+    pub fn with_tool(mut self, name: &str) -> Self {
+        let function = format!("{PREFIX}{}__{name}", self.name);
+        self.tools.push(McpTool {
+            function,
+            server: self.name.clone(),
+            def: ToolDef {
+                name: name.into(),
+                description: String::new(),
+                input_schema: serde_json::json!({"type": "object"}),
+                read_only: false,
+            },
+        });
+        self
+    }
+}
+
 impl Server {
     /// Remote, without an API key of its own: OAuth sign-in applies.
     pub fn uses_oauth(&self) -> bool {

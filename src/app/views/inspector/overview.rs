@@ -1,22 +1,27 @@
 //! The conversation info panel's overview: what the chat is and how it is
-//! set up, the tokens its replies used, and what its tools did (with links
-//! to the files it changed).
+//! set up (with menus to change the model, effort and permissions), the
+//! tokens its replies used, and what its tools did (with links to the files
+//! it changed).
 
 use std::collections::HashMap;
 
-use eframe::egui::{self, RichText, Sense};
+use eframe::egui::{self, Color32, RichText, Sense};
 
-use super::{InspectorProps, empty, row, section, subheading};
+use super::{
+    InspectorProps, Lead, activity, empty, item, menu_row, pill, pills, section, subheading, tiles,
+    title_case,
+};
 use crate::app::action::Action;
-use crate::app::theme;
-use crate::app::views::chat::time;
+use crate::app::theme::{self, Icon};
+use crate::app::views::chat::{SUCCESS, time};
 use crate::app::views::context_meter::format_tokens;
+use crate::app::views::mcp_settings::WAITING;
 use crate::codex::Usage;
 use crate::conversation::{Message, Part, Role, Status, ToolKind, ToolState};
 use crate::permissions::PermissionMode;
 
 /// Most changed files listed before "+N more".
-const MAX_FILES: usize = 12;
+const MAX_FILES: usize = 8;
 
 /// Patch lines that name a file (see `tools::patch`).
 const ADD: &str = "*** Add File: ";
@@ -24,56 +29,251 @@ const DELETE: &str = "*** Delete File: ";
 const UPDATE: &str = "*** Update File: ";
 const MOVE: &str = "*** Move to: ";
 
-/// Draws the Conversation, Usage and Tools sections.
-pub(super) fn show(ui: &mut egui::Ui, props: &InspectorProps<'_>, actions: &mut Vec<Action>) {
+/// The approval modes, with what each does.
+const MODES: [(PermissionMode, &str, &str); 3] = [
+    (
+        PermissionMode::Ask,
+        "Ask before commands",
+        "You approve each command before it runs.",
+    ),
+    (
+        PermissionMode::Auto,
+        "Auto-approve safe commands",
+        "Read-only commands run at once; a fast model checks the rest.",
+    ),
+    (
+        PermissionMode::Bypass,
+        "Bypass permissions",
+        "Commands run without asking.",
+    ),
+];
+
+// ---------------------------------------------------------------------------
+// Session
+
+/// The chat, how its turn is going, the model, effort and approval mode
+/// (each a menu), and the tokens its replies used.
+pub(super) fn session(ui: &mut egui::Ui, props: &InspectorProps<'_>, actions: &mut Vec<Action>) {
     let messages = props.conversation.messages();
-    conversation(ui, props, messages);
-    usage(ui, messages);
-    tools(ui, messages, actions);
-}
-
-// Conversation
-
-fn conversation(ui: &mut egui::Ui, props: &InspectorProps<'_>, messages: &[Message]) {
-    let state = turn_state(props.busy, messages);
-    section(ui, "Conversation", Some(state), |ui| {
+    section(ui, "Session", None, |ui| {
         match props.chat {
             Some(chat) if !messages.is_empty() => {
-                row(ui, "Title", chat.title.as_str());
+                let counts = MessageCounts::of(messages);
+                let value = match counts.user + counts.assistant {
+                    1 => "1 message".to_owned(),
+                    n => format!("{n} messages"),
+                };
+                let mut hover = vec![chat.title.clone()];
                 let started = time::short(chat.created_at);
                 if !started.is_empty() {
-                    row(ui, "Started", started);
+                    hover.push(format!("Started {started}"));
                 }
-                let last = messages
-                    .iter()
-                    .map(|m| m.created_at)
-                    .max()
-                    .unwrap_or(0)
-                    .max(chat.updated_at);
-                let last = time::short(last);
-                if !last.is_empty() {
-                    row(ui, "Last activity", last);
-                }
-                let counts = MessageCounts::of(messages);
-                row(
-                    ui,
-                    "Messages",
-                    format!("{} you · {} assistant", counts.user, counts.assistant),
-                );
+                hover.push(format!(
+                    "{} from you · {} replies",
+                    counts.user, counts.assistant
+                ));
                 if counts.notices > 0 {
-                    row(ui, "Task notices", counts.notices.to_string());
+                    hover.push(format!("{} task notices", counts.notices));
+                }
+                item(
+                    ui,
+                    Lead::Icon(Icon::Chat),
+                    chat.title.as_str(),
+                    Some(RichText::new(value)),
+                    Sense::hover(),
+                )
+                .on_hover_text(hover.join("\n"));
+            }
+            _ => {
+                item(
+                    ui,
+                    Lead::Icon(Icon::Chat),
+                    "New chat",
+                    Some(RichText::new("Nothing sent yet")),
+                    Sense::hover(),
+                );
+            }
+        }
+
+        if !messages.is_empty() {
+            status_row(ui, props, messages);
+        }
+        model_row(ui, props, actions);
+        effort_row(ui, props, actions);
+        permissions_row(ui, props.permission_mode, actions);
+
+        if let Some(total) = total_usage(messages) {
+            tiles(
+                ui,
+                &[
+                    (
+                        "Input",
+                        format_tokens(total.input_tokens),
+                        format!(
+                            "Input tokens: {}",
+                            with_part(total.input_tokens, total.cached_input_tokens, "cached")
+                        ),
+                    ),
+                    (
+                        "Output",
+                        format_tokens(total.output_tokens),
+                        format!(
+                            "Output tokens: {}",
+                            with_part(total.output_tokens, total.reasoning_tokens, "reasoning")
+                        ),
+                    ),
+                    (
+                        "Requests",
+                        total.requests.to_string(),
+                        "Requests sent to the model".to_owned(),
+                    ),
+                ],
+            );
+        }
+    });
+}
+
+/// How the latest turn is going, and when the chat last changed.
+fn status_row(ui: &mut egui::Ui, props: &InspectorProps<'_>, messages: &[Message]) {
+    let state = turn_state(props.busy, messages);
+    let last = messages
+        .iter()
+        .map(|m| m.created_at)
+        .max()
+        .unwrap_or(0)
+        .max(props.chat.map_or(0, |c| c.updated_at));
+    let last = Some(time::short(last)).filter(|t| !t.is_empty());
+    item(
+        ui,
+        Lead::Dot(state_color(ui.visuals(), state)),
+        state,
+        last.map(RichText::new),
+        Sense::hover(),
+    )
+    .on_hover_text("How the latest turn is going, and when the chat last changed");
+}
+
+/// The model, a menu of every model once the list has loaded.
+fn model_row(ui: &mut egui::Ui, props: &InspectorProps<'_>, actions: &mut Vec<Action>) {
+    let text = theme::palette(ui.visuals()).text;
+    let name = props
+        .model
+        .map_or(props.model_slug, |m| m.display_name.as_str());
+    let value = RichText::new(name).color(text);
+    if props.models.is_empty() {
+        item(
+            ui,
+            Lead::Icon(Icon::Sparkle),
+            "Model",
+            Some(value),
+            Sense::hover(),
+        );
+        return;
+    }
+    menu_row(
+        ui,
+        Lead::Icon(Icon::Sparkle),
+        "Model",
+        Some(value),
+        "Choose the model for this chat",
+        |ui| {
+            egui::ScrollArea::vertical()
+                .max_height(320.0)
+                .show(ui, |ui| {
+                    // The scroll area starts narrow; without this the check
+                    // marks sit beside the names instead of on the right.
+                    ui.set_min_width(200.0);
+                    for model in props.models {
+                        let selected = model.slug == props.model_slug;
+                        if theme::menu_item(ui, None, &model.display_name, selected).clicked()
+                            && !selected
+                        {
+                            actions.push(Action::SelectModel(model.slug.clone()));
+                        }
+                    }
+                });
+        },
+    );
+}
+
+/// The reasoning effort, a menu of the levels the model takes. Hidden for
+/// models without reasoning control.
+fn effort_row(ui: &mut egui::Ui, props: &InspectorProps<'_>, actions: &mut Vec<Action>) {
+    let text = theme::palette(ui.visuals()).text;
+    let default = props.model.and_then(|m| m.default_effort.as_deref());
+    let value = RichText::new(title_case(&effort_label(props.effort, default))).color(text);
+    let Some(model) = props.model.filter(|m| !m.efforts.is_empty()) else {
+        item(
+            ui,
+            Lead::Icon(Icon::Gauge),
+            "Reasoning",
+            Some(value),
+            Sense::hover(),
+        );
+        return;
+    };
+    let current = props.effort.or(default).unwrap_or_default();
+    menu_row(
+        ui,
+        Lead::Icon(Icon::Gauge),
+        "Reasoning",
+        Some(value),
+        "How long the model thinks before it answers",
+        |ui| {
+            for level in &model.efforts {
+                let selected = level == current;
+                if theme::menu_item(ui, None, &title_case(level), selected).clicked() && !selected {
+                    actions.push(Action::SelectEffort(level.clone()));
                 }
             }
-            _ => empty(ui, "New chat: nothing sent yet."),
+        },
+    );
+}
+
+/// How commands get approved; picking Bypass asks for confirmation first.
+fn permissions_row(ui: &mut egui::Ui, mode: PermissionMode, actions: &mut Vec<Action>) {
+    let visuals = ui.visuals();
+    let (value, lead) = match mode {
+        PermissionMode::Bypass => {
+            let warn = visuals.warn_fg_color;
+            (
+                RichText::new(mode_label(mode)).color(warn),
+                Lead::Tinted(Icon::Shield, warn),
+            )
         }
-        let model = props
-            .model
-            .map_or(props.model_slug, |m| m.display_name.as_str());
-        row(ui, "Model", model);
-        let default_effort = props.model.and_then(|m| m.default_effort.as_deref());
-        row(ui, "Reasoning", effort_label(props.effort, default_effort));
-        row(ui, "Permissions", mode_label(props.permission_mode));
+        _ => (
+            RichText::new(mode_label(mode)).color(theme::palette(visuals).text),
+            Lead::Icon(Icon::Shield),
+        ),
+    };
+    let hover = MODES.iter().find(|(m, ..)| *m == mode).map_or("", |m| m.2);
+    menu_row(ui, lead, "Permissions", Some(value), hover, |ui| {
+        ui.set_min_width(230.0);
+        for (choice, label, hint) in MODES {
+            let selected = choice == mode;
+            if theme::menu_item(ui, None, label, selected)
+                .on_hover_text(hint)
+                .clicked()
+                && !selected
+            {
+                actions.push(match choice {
+                    PermissionMode::Bypass => Action::AskBypassPermissions,
+                    choice => Action::SetPermissionMode(choice),
+                });
+            }
+        }
     });
+}
+
+/// The dot before the turn's state.
+fn state_color(visuals: &egui::Visuals, state: &str) -> Color32 {
+    match state {
+        "Working…" => theme::ACCENT,
+        "Needs approval" | "Waiting for you" => WAITING,
+        "Failed" => visuals.error_fg_color,
+        "Idle" => SUCCESS,
+        _ => theme::muted(visuals),
+    }
 }
 
 /// What the turn is doing: waiting on the user, working, or how it ended.
@@ -142,27 +342,6 @@ fn mode_label(mode: PermissionMode) -> &'static str {
 
 // Usage
 
-fn usage(ui: &mut egui::Ui, messages: &[Message]) {
-    let total = total_usage(messages);
-    let summary = total.map(|u| format!("{} tokens", format_tokens(u.total_tokens)));
-    section(ui, "Usage", summary.as_deref(), |ui| match total {
-        Some(total) => {
-            row(
-                ui,
-                "Input",
-                with_part(total.input_tokens, total.cached_input_tokens, "cached"),
-            );
-            row(
-                ui,
-                "Output",
-                with_part(total.output_tokens, total.reasoning_tokens, "reasoning"),
-            );
-            row(ui, "Requests", total.requests.to_string());
-        }
-        None => empty(ui, "No replies yet."),
-    });
-}
-
 /// The usage of every reply, summed; `None` if no reply reported any.
 fn total_usage(messages: &[Message]) -> Option<Usage> {
     messages
@@ -184,40 +363,57 @@ fn with_part(tokens: u64, part: u64, what: &str) -> String {
     }
 }
 
-// Tools
+// Activity
 
-fn tools(ui: &mut egui::Ui, messages: &[Message], actions: &mut Vec<Action>) {
+/// What the chat's tools did: calls by kind, the files they changed (each
+/// a link to its latest edit) and the latest calls.
+pub(super) fn activity(ui: &mut egui::Ui, props: &InspectorProps<'_>, actions: &mut Vec<Action>) {
+    let messages = props.conversation.messages();
     let stats = ToolStats::of(messages);
     let total = stats.total();
     let summary = match total {
         0 => None,
-        1 => Some("1 call".to_owned()),
-        n => Some(format!("{n} calls")),
+        1 => Some("1 tool call".to_owned()),
+        n => Some(format!("{n} tool calls")),
     };
-    section(ui, "Tools", summary.as_deref(), |ui| {
+    section(ui, "Activity", summary.as_deref(), |ui| {
         if total == 0 {
             empty(ui, "No tool calls yet.");
             return;
         }
-        for (label, count) in stats.rows() {
-            row(ui, label, count.to_string());
-        }
-        if stats.failed > 0 {
-            let error = ui.visuals().error_fg_color;
-            row(
-                ui,
-                "Failed",
-                RichText::new(stats.failed.to_string()).color(error),
-            );
-        }
-        if stats.denied > 0 {
-            row(ui, "Denied", stats.denied.to_string());
+        pills(ui, |ui| {
+            for (label, count) in stats.rows() {
+                pill(ui, &format!("{label} · {count}"));
+            }
+        });
+        if stats.failed > 0 || stats.denied > 0 {
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.add_space(8.0);
+                if stats.failed > 0 {
+                    theme::status_label(
+                        ui,
+                        &format!("{} failed", stats.failed),
+                        ui.visuals().error_fg_color,
+                        true,
+                    );
+                }
+                if stats.denied > 0 {
+                    ui.add_space(8.0);
+                    theme::status_label(
+                        ui,
+                        &format!("{} denied", stats.denied),
+                        theme::muted(ui.visuals()),
+                        false,
+                    );
+                }
+            });
         }
         if !stats.files.is_empty() {
-            subheading(ui, &format!("Files changed ({})", stats.files.len()));
+            subheading(ui, &format!("Files changed · {}", stats.files.len()));
             for file in stats.files.iter().take(MAX_FILES) {
-                if let Some(index) = file_link(ui, file) {
-                    actions.push(Action::ShowMessage(index));
+                if file_row(ui, file) {
+                    actions.push(Action::ShowMessage(file.message));
                 }
             }
             let more = stats.files.len().saturating_sub(MAX_FILES);
@@ -225,36 +421,24 @@ fn tools(ui: &mut egui::Ui, messages: &[Message], actions: &mut Vec<Action>) {
                 empty(ui, &format!("+{more} more"));
             }
         }
+        subheading(ui, "Recent");
+        activity::recent_tools_list(ui, messages, actions);
     });
 }
 
-/// One changed file: its name as a link, then its folder, muted. Returns
-/// the message to show when clicked.
-fn file_link(ui: &mut egui::Ui, file: &ChangedFile) -> Option<usize> {
-    let muted = theme::muted(ui.visuals());
-    let link = ui.visuals().hyperlink_color;
+/// One changed file: its name, then its folder, muted. Returns whether it
+/// was clicked (to show its latest edit).
+fn file_row(ui: &mut egui::Ui, file: &ChangedFile) -> bool {
     let (name, dir) = split_path(&file.path);
     let edits = match file.edits {
         1 => "1 edit".to_owned(),
         n => format!("{n} edits"),
     };
     let hover = format!("{}\n{edits}. Click to show the latest one.", file.path);
-    let clicked = ui
-        .horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            let name = ui
-                .add(
-                    egui::Label::new(RichText::new(name).small().color(link)).sense(Sense::click()),
-                )
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(&hover);
-            if !dir.is_empty() {
-                ui.add(egui::Label::new(RichText::new(dir).small().color(muted)).truncate());
-            }
-            name.clicked()
-        })
-        .inner;
-    clicked.then_some(file.message)
+    let value = (!dir.is_empty()).then(|| RichText::new(dir));
+    item(ui, Lead::Icon(Icon::File), name, value, Sense::click())
+        .on_hover_text(hover)
+        .clicked()
 }
 
 /// A path's file name and its folder: `src/app/mod.rs` → (`mod.rs`, `src/app`).
@@ -596,5 +780,16 @@ mod tests {
         assert_eq!(split_path("src/app/mod.rs"), ("mod.rs", "src/app"));
         assert_eq!(split_path("README.md"), ("README.md", ""));
         assert_eq!(split_path("/abs/dir/"), ("dir", "/abs"));
+    }
+
+    #[test]
+    fn colors_turn_states() {
+        let visuals = egui::Visuals::light();
+        assert_eq!(state_color(&visuals, "Working…"), theme::ACCENT);
+        assert_eq!(state_color(&visuals, "Needs approval"), WAITING);
+        assert_eq!(state_color(&visuals, "Waiting for you"), WAITING);
+        assert_eq!(state_color(&visuals, "Failed"), visuals.error_fg_color);
+        assert_eq!(state_color(&visuals, "Idle"), SUCCESS);
+        assert_eq!(state_color(&visuals, "Stopped"), theme::muted(&visuals));
     }
 }

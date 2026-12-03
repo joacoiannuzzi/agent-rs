@@ -1,17 +1,16 @@
-//! The conversation info panel's activity section: the chat's background
+//! The conversation info panel's activity pieces: the chat's background
 //! tasks, its plan, and the tool calls the model made last.
 
 use std::cmp::Reverse;
 use std::time::Duration;
 
-use eframe::egui::{self, Align, Color32, CornerRadius, Id, Layout, Margin, RichText, Sense};
-use eframe::egui::{Stroke, UiBuilder, vec2};
+use eframe::egui::{self, Color32, CornerRadius, Id, Margin, RichText, Sense};
+use eframe::egui::{Stroke, vec2};
 
-use super::{InspectorProps, empty, section, subheading};
+use super::{InspectorProps, Lead, empty, item_with, section};
 use crate::app::action::Action;
 use crate::app::theme::{self, Icon};
 use crate::app::views::chat::{SUCCESS, runs_in_background};
-use crate::app::views::plan::chevron;
 use crate::app::views::tasks::first_line;
 use crate::conversation::{Message, ToolKind, ToolRun, ToolState};
 use crate::tasks::{Task, TaskKind, TaskStatus, format_duration};
@@ -22,48 +21,27 @@ use crate::tools::plan::{Plan, PlanStep, StepStatus};
 const OUTPUT_LINES: usize = 15;
 /// Tallest a task's output or report grows before it scrolls.
 const MAX_OUTPUT_HEIGHT: f32 = 160.0;
-/// Tool calls listed under "Recent tools".
-const RECENT_TOOLS: usize = 8;
+/// Tool calls listed under "Recent".
+const RECENT_TOOLS: usize = 6;
 /// Size of the marker before each plan step.
 const MARKER: f32 = 14.0;
-
-pub(super) fn show(ui: &mut egui::Ui, props: &InspectorProps<'_>, actions: &mut Vec<Action>) {
-    tasks_section(ui, props, actions);
-    if let Some(plan) = props.plan {
-        section(ui, "Plan", Some(&plan_summary(plan)), |ui| {
-            plan_steps(ui, plan, props.busy);
-        });
-    }
-    tools_section(ui, props, actions);
-}
 
 // ---------------------------------------------------------------------------
 // Background tasks
 
 /// Every task of the chat: running ones first, then the latest to end.
-fn tasks_section(ui: &mut egui::Ui, props: &InspectorProps<'_>, actions: &mut Vec<Action>) {
+/// Hidden while the chat has none.
+pub(super) fn tasks(ui: &mut egui::Ui, props: &InspectorProps<'_>, actions: &mut Vec<Action>) {
+    if props.tasks.is_empty() {
+        return;
+    }
     if props.tasks.iter().any(|t| t.is_running()) {
         // Elapsed times tick.
         ui.ctx().request_repaint_after(Duration::from_secs(1));
     }
     let summary = tasks_summary(&props.tasks);
     section(ui, "Background tasks", summary.as_deref(), |ui| {
-        let tasks = ordered_tasks(&props.tasks);
-        if tasks.is_empty() {
-            let muted = theme::muted(ui.visuals());
-            ui.label(
-                RichText::new("No background tasks yet.")
-                    .small()
-                    .italics()
-                    .color(muted),
-            )
-            .on_hover_text(
-                "The model starts them with run_in_background (a shell command \
-                 that keeps running) or spawn_agent (a sub-agent).",
-            );
-            return;
-        }
-        for task in tasks {
+        for task in ordered_tasks(&props.tasks) {
             if let Some(action) = task_row(ui, task) {
                 actions.push(action);
             }
@@ -71,55 +49,55 @@ fn tasks_section(ui: &mut egui::Ui, props: &InspectorProps<'_>, actions: &mut Ve
     });
 }
 
-/// One task: kind, id, status and title; click to show the end of its
-/// output, or a sub-agent's report.
+/// One task: its kind as an icon, its title, and how it's doing; click to
+/// show the end of its output, or a sub-agent's report.
 fn task_row(ui: &mut egui::Ui, task: &Task) -> Option<Action> {
     let mut action = None;
     let expanded_id = Id::unique(("inspector-task", &task.id));
     let mut expanded = ui.data_mut(|d| *d.get_temp_mut_or(expanded_id, false));
     let muted = theme::muted(ui.visuals());
-    let row = clickable_row(ui, ("inspector-task-row", &task.id), |ui| {
-        ui.horizontal(|ui| {
-            chevron(ui, expanded);
-            let kind = match task.kind {
-                TaskKind::Shell if task.interactive => "Terminal",
-                TaskKind::Shell => "Shell",
-                TaskKind::Agent => "Agent",
-            };
-            ui.label(RichText::new(kind).small().strong().color(muted));
-            ui.label(RichText::new(&task.id).small().color(muted));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if task.is_running() {
-                    let stop = ui.small_button("Stop").on_hover_text(match task.kind {
-                        TaskKind::Shell => "Kill the command and what it started",
-                        TaskKind::Agent => "End the sub-agent",
-                    });
-                    if stop.clicked() {
-                        action = Some(Action::StopTask(task.id.clone()));
-                    }
-                }
-                task_status(ui, task);
+    let icon = match task.kind {
+        TaskKind::Shell => Icon::Terminal,
+        TaskKind::Agent => Icon::Bot,
+    };
+    let title = match task.kind {
+        TaskKind::Shell => RichText::new(first_line(&task.title)).monospace(),
+        TaskKind::Agent => RichText::new(first_line(&task.title)),
+    };
+    let kind = match task.kind {
+        TaskKind::Shell if task.interactive => "Terminal",
+        TaskKind::Shell => "Shell",
+        TaskKind::Agent => "Sub-agent",
+    };
+    let row = item_with(ui, Lead::Icon(icon), title, Sense::click(), |ui| {
+        if task.is_running() {
+            let stop = theme::soft_button(ui, "Stop").on_hover_text(match task.kind {
+                TaskKind::Shell => "Kill the command and what it started",
+                TaskKind::Agent => "End the sub-agent",
             });
-        });
-        let title = match task.kind {
-            TaskKind::Shell => RichText::new(first_line(&task.title)).monospace(),
-            TaskKind::Agent => RichText::new(first_line(&task.title)),
-        };
-        ui.add(egui::Label::new(title.small()).truncate())
-            .on_hover_text(&task.title);
-        if task.is_running()
-            && let Some(activity) = &task.activity
-        {
-            ui.add(
-                egui::Label::new(RichText::new(first_line(activity)).small().color(muted))
-                    .truncate(),
-            )
-            .on_hover_text(activity);
+            if stop.clicked() {
+                action = Some(Action::StopTask(task.id.clone()));
+            }
         }
-    });
+        task_status(ui, task);
+    })
+    .on_hover_text(format!("{kind} {}\n{}", task.id, task.title));
     if row.clicked() && action.is_none() {
         expanded = !expanded;
         ui.data_mut(|d| d.insert_temp(expanded_id, expanded));
+    }
+    if task.is_running()
+        && let Some(activity) = &task.activity
+    {
+        ui.horizontal(|ui| {
+            ui.add_space(32.0);
+            ui.add(
+                egui::Label::new(RichText::new(first_line(activity)).size(12.0).color(muted))
+                    .truncate(),
+            )
+            .on_hover_text(activity);
+        });
+        ui.add_space(4.0);
     }
     if expanded {
         task_details(ui, task);
@@ -127,87 +105,101 @@ fn task_row(ui: &mut egui::Ui, task: &Task) -> Option<Action> {
     action
 }
 
-/// How the task is doing, colored like the task list above the composer:
-/// a spinner and its time while it runs, or how it ended.
+/// How the task is doing: a spinner and its time while it runs, or how it
+/// ended, after a colored dot.
 fn task_status(ui: &mut egui::Ui, task: &Task) {
     let visuals = ui.visuals();
     let (muted, error) = (theme::muted(visuals), visuals.error_fg_color);
     let elapsed = format_duration(task.elapsed());
-    let (text, color): (String, Color32) = match &task.status {
+    let (text, color, tint): (String, Color32, bool) = match &task.status {
         TaskStatus::Running => {
-            ui.label(RichText::new(elapsed).small().color(muted));
             ui.add(egui::Spinner::new().size(12.0));
+            ui.label(RichText::new(elapsed).size(12.0).color(muted));
             return;
         }
-        TaskStatus::Exited(Some(0)) => (format!("Exit 0 · {elapsed}"), SUCCESS),
-        TaskStatus::Exited(Some(code)) => (format!("Exit {code} · {elapsed}"), error),
-        TaskStatus::Exited(None) => (format!("Killed · {elapsed}"), error),
-        TaskStatus::Done => (format!("Done · {elapsed}"), SUCCESS),
-        TaskStatus::Failed(_) => (format!("Failed · {elapsed}"), error),
-        TaskStatus::Stopped { .. } => (format!("Stopped · {elapsed}"), muted),
+        TaskStatus::Exited(Some(0)) => (format!("Exit 0 · {elapsed}"), SUCCESS, false),
+        TaskStatus::Exited(Some(code)) => (format!("Exit {code} · {elapsed}"), error, true),
+        TaskStatus::Exited(None) => (format!("Killed · {elapsed}"), error, true),
+        TaskStatus::Done => (format!("Done · {elapsed}"), SUCCESS, false),
+        TaskStatus::Failed(_) => (format!("Failed · {elapsed}"), error, true),
+        TaskStatus::Stopped { .. } => (format!("Stopped · {elapsed}"), muted, false),
     };
-    let label = ui.label(RichText::new(text).small().strong().color(color));
+    let label = theme::status_label(ui, &text, color, tint);
     if let TaskStatus::Failed(reason) = &task.status {
         label.on_hover_text(reason);
     }
 }
 
 /// Under an open task: why it failed, and a sub-agent's report or the last
-/// lines of its output.
+/// lines of its output, in a code block.
 fn task_details(ui: &mut egui::Ui, task: &Task) {
     let muted = theme::muted(ui.visuals());
-    ui.indent(("inspector-task-details", &task.id), |ui| {
-        if let TaskStatus::Failed(reason) = &task.status {
-            ui.add(
-                egui::Label::new(
-                    RichText::new(reason)
-                        .small()
-                        .color(ui.visuals().error_fg_color),
-                )
-                .wrap(),
-            );
-        }
-        if let Some(report) = task
-            .result
-            .as_deref()
-            .filter(|_| task.kind == TaskKind::Agent)
-        {
-            subheading(ui, "Report");
-            egui::ScrollArea::vertical()
-                .id_salt(("inspector-task-report", &task.id))
-                .max_height(MAX_OUTPUT_HEIGHT)
-                .show(ui, |ui| {
-                    ui.add(
-                        egui::Label::new(RichText::new(report).small())
-                            .selectable(true)
-                            .wrap(),
-                    );
-                });
-            return;
-        }
-        let output = tail_lines(&task.output, OUTPUT_LINES);
-        if output.trim().is_empty() {
-            let note = if task.is_running() {
-                "No output yet."
-            } else {
-                "No output."
-            };
-            ui.label(RichText::new(note).small().italics().color(muted));
-            return;
-        }
-        egui::ScrollArea::vertical()
-            .id_salt(("inspector-task-output", &task.id))
-            .max_height(MAX_OUTPUT_HEIGHT)
-            .stick_to_bottom(task.is_running())
+    let fill = if ui.visuals().dark_mode {
+        Color32::from_black_alpha(60)
+    } else {
+        Color32::from_black_alpha(8)
+    };
+    ui.add_space(2.0);
+    ui.horizontal(|ui| {
+        ui.add_space(8.0);
+        egui::Frame::new()
+            .fill(fill)
+            .corner_radius(CornerRadius::same(8))
+            .inner_margin(Margin::symmetric(10, 8))
             .show(ui, |ui| {
-                ui.add(
-                    egui::Label::new(RichText::new(output).monospace().size(11.0))
-                        .selectable(true)
+                ui.set_width(ui.available_width() - 4.0);
+                ui.spacing_mut().item_spacing.y = 4.0;
+                if let TaskStatus::Failed(reason) = &task.status {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(reason)
+                                .size(12.0)
+                                .color(ui.visuals().error_fg_color),
+                        )
                         .wrap(),
-                );
+                    );
+                }
+                if let Some(report) = task
+                    .result
+                    .as_deref()
+                    .filter(|_| task.kind == TaskKind::Agent)
+                {
+                    egui::ScrollArea::vertical()
+                        .id_salt(("inspector-task-report", &task.id))
+                        .max_height(MAX_OUTPUT_HEIGHT)
+                        .show(ui, |ui| {
+                            ui.add(
+                                egui::Label::new(RichText::new(report).size(12.0))
+                                    .selectable(true)
+                                    .wrap(),
+                            );
+                        });
+                    return;
+                }
+                let output = tail_lines(&task.output, OUTPUT_LINES);
+                if output.trim().is_empty() {
+                    let note = if task.is_running() {
+                        "No output yet."
+                    } else {
+                        "No output."
+                    };
+                    ui.label(RichText::new(note).size(12.0).color(muted));
+                    return;
+                }
+                egui::ScrollArea::vertical()
+                    .id_salt(("inspector-task-output", &task.id))
+                    .max_height(MAX_OUTPUT_HEIGHT)
+                    .stick_to_bottom(task.is_running())
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::Label::new(RichText::new(output).monospace().size(11.0))
+                                .selectable(true)
+                                .wrap(),
+                        );
+                    });
             });
     });
-    ui.add_space(4.0);
+    ui.add_space(6.0);
 }
 
 /// "2 running" while any run, else "3 ended"; nothing without tasks.
@@ -249,23 +241,60 @@ fn tail_lines(text: &str, lines: usize) -> &str {
 // ---------------------------------------------------------------------------
 // Plan
 
-/// The plan's explanation and its steps, marked like the pinned plan.
-fn plan_steps(ui: &mut egui::Ui, plan: &Plan, busy: bool) {
+/// The plan, when the model made one: a progress bar, its explanation and
+/// its steps, marked like the pinned plan.
+pub(super) fn plan(ui: &mut egui::Ui, props: &InspectorProps<'_>) {
+    let Some(plan) = props.plan else {
+        return;
+    };
+    section(ui, "Plan", Some(&plan_summary(plan)), |ui| {
+        progress(ui, plan);
+        let p = theme::palette(ui.visuals());
+        if let Some(explanation) = &plan.explanation {
+            ui.horizontal(|ui| {
+                ui.add_space(8.0);
+                ui.add(
+                    egui::Label::new(RichText::new(explanation).size(12.5).color(p.muted)).wrap(),
+                );
+            });
+            ui.add_space(4.0);
+        }
+        ui.spacing_mut().item_spacing.y = 6.0;
+        for step in &plan.steps {
+            step_row(ui, step, props.busy);
+        }
+        ui.spacing_mut().item_spacing.y = 0.0;
+    });
+}
+
+/// A thin bar filled by the share of steps done.
+fn progress(ui: &mut egui::Ui, plan: &Plan) {
     let p = theme::palette(ui.visuals());
-    if let Some(explanation) = &plan.explanation {
-        ui.add(egui::Label::new(RichText::new(explanation).small().color(p.muted)).wrap());
-        ui.add_space(2.0);
+    let width = ui.available_width();
+    let (outer, _) = ui.allocate_exact_size(vec2(width, 4.0), Sense::hover());
+    let rect = egui::Rect::from_min_max(
+        egui::pos2(outer.left() + 8.0, outer.top()),
+        egui::pos2(outer.right() - 4.0, outer.bottom()),
+    );
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(2), p.divider);
+    let share = plan.done() as f32 / plan.steps.len().max(1) as f32;
+    if share > 0.0 {
+        let mut done = rect;
+        done.set_width((rect.width() * share).max(4.0));
+        ui.painter()
+            .rect_filled(done, CornerRadius::same(2), SUCCESS);
     }
-    for step in &plan.steps {
-        step_row(ui, step, busy);
-    }
+    ui.add_space(10.0);
 }
 
 fn step_row(ui: &mut egui::Ui, step: &PlanStep, busy: bool) {
     let p = theme::palette(ui.visuals());
     ui.horizontal_top(|ui| {
+        ui.add_space(9.0);
+        ui.spacing_mut().item_spacing.x = 10.0;
         step_marker(ui, step.status, busy);
-        let text = RichText::new(&step.step).small();
+        let text = RichText::new(&step.step).size(13.0);
         let text = match step.status {
             StepStatus::Completed => text.color(p.muted).strikethrough(),
             StepStatus::InProgress => text.color(p.strong),
@@ -315,62 +344,77 @@ fn plan_summary(plan: &Plan) -> String {
 
 /// The last tool calls in the conversation, newest first; click one to
 /// scroll the chat to it.
-fn tools_section(ui: &mut egui::Ui, props: &InspectorProps<'_>, actions: &mut Vec<Action>) {
-    let messages = props.conversation.messages();
-    let total: usize = messages.iter().map(|m| m.tools().count()).sum();
-    let summary = match total {
-        0 => None,
-        1 => Some("1 call".to_owned()),
-        n => Some(format!("{n} calls")),
-    };
-    section(ui, "Recent tools", summary.as_deref(), |ui| {
-        let recent = recent_tools(messages, RECENT_TOOLS);
-        if recent.is_empty() {
-            empty(ui, "No tool calls yet.");
-            return;
+pub(super) fn recent_tools_list(
+    ui: &mut egui::Ui,
+    messages: &[Message],
+    actions: &mut Vec<Action>,
+) {
+    let recent = recent_tools(messages, RECENT_TOOLS);
+    if recent.is_empty() {
+        empty(ui, "No tool calls yet.");
+        return;
+    }
+    for (index, run) in recent {
+        if tool_row(ui, run) {
+            actions.push(Action::ShowMessage(index));
         }
-        for (index, run) in recent {
-            if tool_row(ui, run) {
-                actions.push(Action::ShowMessage(index));
-            }
-        }
-    });
+    }
 }
 
-/// One tool call: its card title and state, then what it ran. Returns
+/// One tool call: an icon for its kind, what it ran, and its state. Returns
 /// whether it was clicked.
 fn tool_row(ui: &mut egui::Ui, run: &ToolRun) -> bool {
-    let muted = theme::muted(ui.visuals());
-    let row = clickable_row(ui, ("inspector-tool-row", &run.call_id), |ui| {
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(tool_title(run.kind))
-                    .small()
-                    .strong()
-                    .color(muted),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let (text, tone) = tool_state(run);
-                ui.label(
-                    RichText::new(text)
-                        .small()
-                        .strong()
-                        .color(tone.color(ui.visuals())),
-                );
-            });
-        });
-        let line = tool_line(run);
-        if !line.is_empty() {
-            let text = match run.kind {
-                ToolKind::Shell | ToolKind::Patch | ToolKind::Read => {
-                    RichText::new(&line).monospace()
-                }
-                _ => RichText::new(&line),
-            };
-            ui.add(egui::Label::new(text.small()).truncate());
+    let line = tool_line(run);
+    let line = if line.is_empty() {
+        tool_title(run.kind).to_owned()
+    } else {
+        line
+    };
+    let text = match run.kind {
+        ToolKind::Shell | ToolKind::Patch | ToolKind::Read => {
+            RichText::new(line).monospace().size(12.0)
         }
-    });
-    row.on_hover_text("Show it in the chat").clicked()
+        _ => RichText::new(line),
+    };
+    let (state, tone) = tool_state(run);
+    item_with(
+        ui,
+        Lead::Icon(tool_icon(run.kind)),
+        text,
+        Sense::click(),
+        |ui| {
+            let visuals = ui.visuals().clone();
+            if run.state == ToolState::Running {
+                ui.add(egui::Spinner::new().size(11.0));
+            } else {
+                theme::status_label(
+                    ui,
+                    &state,
+                    tone.color(&visuals),
+                    matches!(tone, Tone::Error | Tone::Accent),
+                );
+            }
+        },
+    )
+    .on_hover_text(format!(
+        "{}: {state}\nShow it in the chat",
+        tool_title(run.kind)
+    ))
+    .clicked()
+}
+
+/// The icon for a kind of tool.
+fn tool_icon(kind: ToolKind) -> Icon {
+    match kind {
+        ToolKind::Shell | ToolKind::Input => Icon::Terminal,
+        ToolKind::Patch => Icon::Pencil,
+        ToolKind::Read => Icon::File,
+        ToolKind::Plan => Icon::List,
+        ToolKind::Ask => Icon::Chat,
+        ToolKind::Mcp => Icon::Plug,
+        ToolKind::Agent => Icon::Bot,
+        ToolKind::Task => Icon::Pulse,
+    }
 }
 
 /// The last `n` tool calls across `messages`, newest first, each with the
@@ -465,7 +509,13 @@ fn tool_state(run: &ToolRun) -> (String, Tone) {
         ToolState::Finished
             if matches!(
                 run.kind,
-                ToolKind::Read | ToolKind::Mcp | ToolKind::Agent | ToolKind::Task | ToolKind::Input
+                ToolKind::Read
+                    | ToolKind::Mcp
+                    | ToolKind::Agent
+                    | ToolKind::Task
+                    | ToolKind::Input
+                    | ToolKind::Plan
+                    | ToolKind::Ask
             ) =>
         {
             match run.exit_code {
@@ -483,37 +533,6 @@ fn tool_state(run: &ToolRun) -> (String, Tone) {
         ToolState::Invalid => ("Invalid call", Tone::Error),
     };
     (text.to_owned(), tone)
-}
-
-// ---------------------------------------------------------------------------
-
-/// A block that highlights on hover and responds to clicks as a whole;
-/// buttons inside keep their own clicks.
-fn clickable_row(
-    ui: &mut egui::Ui,
-    salt: impl egui::AsIdSalt,
-    add_contents: impl FnOnce(&mut egui::Ui),
-) -> egui::Response {
-    let builder = UiBuilder::new().id_salt(salt).sense(Sense::click());
-    ui.scope_builder(builder, |ui| {
-        let hovered = ui.response().hovered();
-        let fill = if hovered {
-            theme::palette(ui.visuals()).row_hover
-        } else {
-            Color32::TRANSPARENT
-        };
-        egui::Frame::new()
-            .fill(fill)
-            .corner_radius(CornerRadius::same(6))
-            .inner_margin(Margin::symmetric(4, 3))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.spacing_mut().item_spacing.y = 1.0;
-                add_contents(ui);
-            });
-    })
-    .response
-    .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 #[cfg(test)]
@@ -658,5 +677,21 @@ mod tests {
         let mut mcp = run("x", ToolKind::Mcp, ToolState::Running, None);
         mcp.command = "\n  server · tool  \n".into();
         assert_eq!(tool_line(&mcp), "server · tool");
+    }
+
+    #[test]
+    fn plan_and_question_calls_read_as_done() {
+        for kind in [ToolKind::Plan, ToolKind::Ask] {
+            let call = run("c", kind, ToolState::Finished, Some(0));
+            assert_eq!(tool_state(&call).0, "Done");
+        }
+    }
+
+    #[test]
+    fn each_tool_kind_has_an_icon() {
+        assert!(matches!(tool_icon(ToolKind::Shell), Icon::Terminal));
+        assert!(matches!(tool_icon(ToolKind::Patch), Icon::Pencil));
+        assert!(matches!(tool_icon(ToolKind::Mcp), Icon::Plug));
+        assert!(matches!(tool_icon(ToolKind::Agent), Icon::Bot));
     }
 }

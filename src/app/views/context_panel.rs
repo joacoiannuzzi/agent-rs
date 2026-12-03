@@ -27,18 +27,18 @@ pub struct PanelProps<'a> {
 }
 
 /// A color per category, readable on light and dark panels.
-fn color(category: Category) -> Color32 {
+pub fn color(category: Category) -> Color32 {
     match category {
-        Category::System => Color32::from_rgb(125, 135, 160),
-        Category::Tools => Color32::from_rgb(150, 110, 200),
-        Category::Summary => Color32::from_rgb(170, 150, 90),
-        Category::User => theme::AVATAR,
-        Category::Attachments => Color32::from_rgb(205, 100, 150),
+        Category::System => Color32::from_rgb(120, 132, 156),
+        Category::Tools => Color32::from_rgb(139, 108, 239),
+        Category::Summary => Color32::from_rgb(196, 150, 60),
+        Category::User => Color32::from_rgb(59, 130, 246),
+        Category::Attachments => Color32::from_rgb(232, 90, 160),
         Category::Assistant => theme::ACCENT,
-        Category::Reasoning => Color32::from_rgb(215, 170, 60),
-        Category::ToolCalls => Color32::from_rgb(70, 165, 160),
-        Category::ToolResults => Color32::from_rgb(110, 170, 110),
-        Category::Other => Color32::from_rgb(150, 150, 150),
+        Category::Reasoning => Color32::from_rgb(234, 170, 40),
+        Category::ToolCalls => Color32::from_rgb(14, 165, 200),
+        Category::ToolResults => Color32::from_rgb(22, 170, 130),
+        Category::Other => Color32::from_rgb(160, 160, 160),
     }
 }
 

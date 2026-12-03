@@ -1,13 +1,18 @@
 //! The conversation info panel's environment sections: the folder the chat
-//! works in and its git state, the system commands run on, MCP servers,
-//! skills, and what the chat always allows.
+//! works in, its git state and the system commands run on; MCP servers;
+//! skills; and what the chat always allows.
 
-use eframe::egui::{self, Align, Layout, RichText};
+use std::path::Path;
 
-use super::{InspectorProps, empty, row, section};
+use eframe::egui::{self, Color32, RichText, Sense};
+
+use super::{
+    InspectorProps, Lead, empty, item, item_with, menu_entry, menu_row, pill, pills, section,
+    section_with_action,
+};
 use crate::app::action::Action;
 use crate::app::git_info::GitInfo;
-use crate::app::theme;
+use crate::app::theme::{self, Icon};
 use crate::app::views::header::folder_name;
 use crate::app::views::mcp_settings::{CONNECTED, WAITING};
 use crate::app::workspace;
@@ -15,105 +20,137 @@ use crate::mcp::{Server, ServerStatus};
 use crate::skills::Skill;
 
 /// Most skills listed before the rest are summed up.
-const MAX_SKILLS: usize = 10;
+const MAX_SKILLS: usize = 12;
 
 /// Longest skill name shown, in characters; longer ones are cut so a name
 /// always fits on a line of the panel.
-const MAX_NAME_CHARS: usize = 32;
+const MAX_NAME_CHARS: usize = 28;
 
 /// Longest skill description shown on hover, in characters.
 const DESCRIPTION_CHARS: usize = 300;
 
-pub(super) fn show(ui: &mut egui::Ui, props: &InspectorProps<'_>, actions: &mut Vec<Action>) {
-    folder(ui, props, actions);
-    system(ui);
-    mcp_servers(ui, props.mcp_servers, actions);
-    skills(ui, &props.skills);
-    always_allowed(ui, props, actions);
-}
+// ---------------------------------------------------------------------------
+// Environment
 
-/// Where the chat works, with buttons to show or change it, and its git state.
-fn folder(ui: &mut egui::Ui, props: &InspectorProps<'_>, actions: &mut Vec<Action>) {
-    let dir = props.workdir;
-    section(ui, "Folder", Some(&folder_name(dir)), |ui| {
-        let muted = theme::muted(ui.visuals());
-        ui.add(
-            egui::Label::new(RichText::new(dir.display().to_string()).small().monospace())
-                .selectable(true)
-                .wrap(),
-        );
-        if !dir.is_dir() {
-            let error = ui.visuals().error_fg_color;
-            ui.label(
-                RichText::new("This folder doesn't exist.")
-                    .small()
-                    .color(error),
-            );
-        }
-        if props.default_workdir == Some(dir) {
-            ui.label(RichText::new("Default for new chats").small().color(muted));
-        }
-        ui.horizontal(|ui| {
-            if ui.small_button(workspace::reveal_label()).clicked() {
-                actions.push(Action::RevealWorkdir(dir.to_owned()));
-            }
-            if ui
-                .small_button("Change…")
-                .on_hover_text("Choose another folder for this chat")
-                .clicked()
-            {
-                actions.push(Action::ChooseWorkdir);
-            }
-        });
+/// Where the chat works (a menu to show, copy or change it), its git state,
+/// and the system commands run on.
+pub(super) fn workspace(ui: &mut egui::Ui, props: &InspectorProps<'_>, actions: &mut Vec<Action>) {
+    section(ui, "Environment", None, |ui| {
+        folder_row(ui, props, actions);
         if let Some(git) = props.git {
-            ui.add_space(4.0);
             git_rows(ui, git);
         }
+        system_row(ui);
     });
+}
+
+fn folder_row(ui: &mut egui::Ui, props: &InspectorProps<'_>, actions: &mut Vec<Action>) {
+    let dir = props.workdir;
+    let value = if dir.is_dir() {
+        RichText::new(parent_label(dir))
+    } else {
+        RichText::new("Missing").color(ui.visuals().error_fg_color)
+    };
+    let mut hover = dir.display().to_string();
+    if !dir.is_dir() {
+        hover.push_str("\nThis folder doesn't exist.");
+    }
+    if props.default_workdir == Some(dir) {
+        hover.push_str("\nDefault for new chats");
+    }
+    menu_row(
+        ui,
+        Lead::Icon(Icon::Folder),
+        folder_name(dir),
+        Some(value),
+        &hover,
+        |ui| {
+            if menu_entry(ui, Some(Icon::Folder), workspace::reveal_label()) {
+                actions.push(Action::RevealWorkdir(dir.to_owned()));
+            }
+            if menu_entry(ui, Some(Icon::Copy), "Copy path") {
+                ui.ctx().copy_text(dir.display().to_string());
+            }
+            ui.separator();
+            if menu_entry(ui, Some(Icon::Pencil), "Change folder…") {
+                actions.push(Action::ChooseWorkdir);
+            }
+            if props.default_workdir != Some(dir)
+                && menu_entry(ui, Some(Icon::Pin), "Use for new chats")
+            {
+                actions.push(Action::SetDefaultWorkdir(dir.to_owned()));
+            }
+        },
+    );
+}
+
+/// The folder a path sits in, with the home folder as `~`: `~/dev`.
+fn parent_label(dir: &Path) -> String {
+    let Some(parent) = dir.parent() else {
+        return String::new();
+    };
+    if let Some(home) = dirs::home_dir()
+        && let Ok(rest) = parent.strip_prefix(&home)
+    {
+        return if rest.as_os_str().is_empty() {
+            "~".to_owned()
+        } else {
+            format!("~/{}", rest.display())
+        };
+    }
+    parent.display().to_string()
 }
 
 /// Branch, uncommitted changes and the latest commit.
 fn git_rows(ui: &mut egui::Ui, git: &GitInfo) {
-    let muted = theme::muted(ui.visuals());
-    if !git.subdir.is_empty() {
-        ui.scope(|ui| row(ui, "Repository", folder_name(&git.root)))
-            .response
-            .on_hover_text(format!(
-                "{}\nThis folder is {} inside it.",
-                git.root.display(),
-                git.subdir
-            ));
-    }
-    match &git.branch {
+    let visuals = ui.visuals().clone();
+    let error = visuals.error_fg_color;
+    let repo_note = (!git.subdir.is_empty()).then(|| {
+        format!(
+            "\nIn repository {} ({})",
+            folder_name(&git.root),
+            git.subdir
+        )
+    });
+
+    let (label, value, hover) = match &git.branch {
         Some(branch) => {
-            let (value, hover) = branch_text(branch, git);
-            let response = ui.scope(|ui| row(ui, "Branch", value)).response;
-            if let Some(hover) = hover {
-                response.on_hover_text(hover);
-            }
+            let (_, hover) = branch_text(branch, git);
+            (branch.clone(), branch_sync(git), hover.unwrap_or_default())
         }
         None => {
-            let value = match &git.last_commit {
+            let label = match &git.last_commit {
                 Some(commit) => format!("Detached at {}", commit.sha),
                 None => "Detached".to_owned(),
             };
-            row(ui, "Branch", value);
+            (label, None, "Not on a branch".to_owned())
         }
-    }
+    };
+    let value = value.map(|v| {
+        if git.upstream_gone {
+            RichText::new(v).color(error)
+        } else {
+            RichText::new(v)
+        }
+    });
+    item(ui, Lead::Icon(Icon::Branch), label, value, Sense::hover())
+        .on_hover_text(format!("{hover}{}", repo_note.unwrap_or_default()));
 
     let changes = &git.changes;
-    let value = if changes.files == 0 {
-        RichText::new("Clean").color(muted)
+    let (label, value) = if changes.files == 0 {
+        ("No uncommitted changes", None)
     } else if changes.conflicted > 0 {
-        RichText::new(format!(
-            "{} changed · {} conflicted",
-            changes.files, changes.conflicted
-        ))
-        .color(ui.visuals().error_fg_color)
+        (
+            "Uncommitted changes",
+            Some(RichText::new(format!("{} conflicted", changes.conflicted)).color(error)),
+        )
     } else {
-        RichText::new(format!("{} changed", changes.files))
+        (
+            "Uncommitted changes",
+            Some(RichText::new(plural_files(changes.files))),
+        )
     };
-    let response = ui.scope(|ui| row(ui, "Changes", value)).response;
+    let response = item(ui, Lead::Icon(Icon::Diff), label, value, Sense::hover());
     if changes.files > 0 {
         let parts = [
             (changes.staged, "staged"),
@@ -130,12 +167,57 @@ fn git_rows(ui: &mut egui::Ui, git: &GitInfo) {
     }
 
     match &git.last_commit {
-        Some(commit) => row(
-            ui,
-            "Last commit",
-            format!("{} {}", commit.sha, commit.subject),
-        ),
-        None => row(ui, "Last commit", RichText::new("None yet").color(muted)),
+        Some(commit) => {
+            item(
+                ui,
+                Lead::Icon(Icon::Commit),
+                commit.subject.as_str(),
+                Some(RichText::new(&commit.sha).monospace()),
+                Sense::hover(),
+            )
+            .on_hover_text(format!("Last commit\n{} {}", commit.sha, commit.subject));
+        }
+        None => {
+            item(
+                ui,
+                Lead::Icon(Icon::Commit),
+                "No commits yet",
+                None,
+                Sense::hover(),
+            );
+        }
+    }
+}
+
+/// How the branch stands against its upstream, for the row's right side:
+/// `↑2 ↓1`, `Up to date`, `Local only`, `Upstream gone`.
+fn branch_sync(git: &GitInfo) -> Option<String> {
+    if git.upstream.is_none() {
+        return Some("Local only".to_owned());
+    }
+    if git.upstream_gone {
+        return Some("Upstream gone".to_owned());
+    }
+    let mut parts = Vec::new();
+    if git.ahead > 0 {
+        parts.push(format!("↑{}", git.ahead));
+    }
+    if git.behind > 0 {
+        parts.push(format!("↓{}", git.behind));
+    }
+    Some(if parts.is_empty() {
+        "Up to date".to_owned()
+    } else {
+        parts.join(" ")
+    })
+}
+
+/// `1 file`, `3 files`.
+fn plural_files(n: usize) -> String {
+    if n == 1 {
+        "1 file".to_owned()
+    } else {
+        format!("{n} files")
     }
 }
 
@@ -170,21 +252,23 @@ fn plural(n: u32, noun: &str, rest: &str) -> String {
     format!("{n} {noun}{s} {rest}")
 }
 
-/// The system commands run on and the shell that runs them.
-fn system(ui: &mut egui::Ui) {
+/// The system commands run on, and the shell that runs them.
+fn system_row(ui: &mut egui::Ui) {
     let os = os_name();
-    section(ui, "Environment", Some(os), |ui| {
-        row(ui, "System", format!("{os} · {}", std::env::consts::ARCH));
-        let shell = crate::tools::shell::shell_name();
-        let hover = if cfg!(windows) {
-            "Commands run with cmd /C."
-        } else {
-            "Commands run in a login shell, so PATH matches your terminal."
-        };
-        ui.scope(|ui| row(ui, "Shell", shell))
-            .response
-            .on_hover_text(hover);
-    });
+    let shell = crate::tools::shell::shell_name();
+    let hover = if cfg!(windows) {
+        "Commands run with cmd /C."
+    } else {
+        "Commands run in a login shell, so PATH matches your terminal."
+    };
+    item(
+        ui,
+        Lead::Icon(Icon::Laptop),
+        format!("{os} · {}", std::env::consts::ARCH),
+        Some(RichText::new(shell)),
+        Sense::hover(),
+    )
+    .on_hover_text(hover);
 }
 
 /// This system's name, as people write it.
@@ -198,46 +282,63 @@ fn os_name() -> &'static str {
     }
 }
 
-/// Each MCP server with its status and tool count.
-fn mcp_servers(ui: &mut egui::Ui, servers: &[Server], actions: &mut Vec<Action>) {
+// ---------------------------------------------------------------------------
+// MCP servers
+
+/// Each MCP server with its status and tool count; click one for a menu.
+pub(super) fn connectors(ui: &mut egui::Ui, servers: &[Server], actions: &mut Vec<Action>) {
     let connected = servers
         .iter()
         .filter(|s| s.status == ServerStatus::Connected)
         .count();
-    let summary = (!servers.is_empty()).then(|| format!("{connected} connected"));
-    section(ui, "MCP servers", summary.as_deref(), |ui| {
-        if servers.is_empty() {
-            empty(ui, "No MCP servers");
-        }
-        for server in servers {
-            server_row(ui, server, actions);
-        }
-        ui.add_space(2.0);
-        if ui
-            .small_button("Manage…")
-            .on_hover_text("Open the MCP servers settings")
-            .clicked()
-        {
-            actions.push(Action::OpenMcpSettings);
-        }
-    });
+    let summary = (!servers.is_empty()).then(|| format!("{connected}/{} on", servers.len()));
+    let manage = section_with_action(
+        ui,
+        "MCP servers",
+        summary.as_deref(),
+        Some(("Manage", "Open the MCP server settings")),
+        |ui| {
+            if servers.is_empty() {
+                let add = item(
+                    ui,
+                    Lead::Icon(Icon::Plus),
+                    "Add a server",
+                    None,
+                    Sense::click(),
+                );
+                if add.clicked() {
+                    actions.push(Action::AddMcpServer);
+                }
+            }
+            for server in servers {
+                server_row(ui, server, actions);
+            }
+        },
+    );
+    if manage {
+        actions.push(Action::OpenMcpSettings);
+    }
 }
 
-/// A server's name on the left; its status, and a button when it needs one,
-/// on the right.
+/// A server: a status dot, its name, its status or tool count and, when it
+/// needs one, a button. Clicking it opens a menu.
 fn server_row(ui: &mut egui::Ui, server: &Server, actions: &mut Vec<Action>) {
     let visuals = ui.visuals().clone();
     let muted = theme::muted(&visuals);
-    ui.horizontal(|ui| {
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let (text, color) = match &server.status {
-                ServerStatus::Connected => (plural_tools(server.tools.len()), CONNECTED),
-                ServerStatus::Starting => ("Starting…".to_owned(), muted),
-                ServerStatus::NeedsSignIn => ("Needs sign-in".to_owned(), WAITING),
-                ServerStatus::SigningIn => ("Signing in…".to_owned(), WAITING),
-                ServerStatus::Failed(_) => ("Failed".to_owned(), visuals.error_fg_color),
-                ServerStatus::Disabled => ("Off".to_owned(), muted),
-            };
+    let (text, color): (String, Color32) = match &server.status {
+        ServerStatus::Connected => (plural_tools(server.tools.len()), CONNECTED),
+        ServerStatus::Starting => ("Starting…".to_owned(), muted),
+        ServerStatus::NeedsSignIn => ("Needs sign-in".to_owned(), WAITING),
+        ServerStatus::SigningIn => ("Signing in…".to_owned(), WAITING),
+        ServerStatus::Failed(_) => ("Failed".to_owned(), visuals.error_fg_color),
+        ServerStatus::Disabled => ("Off".to_owned(), muted.gamma_multiply(0.6)),
+    };
+    let row = item_with(
+        ui,
+        Lead::Dot(color),
+        server.name.as_str(),
+        Sense::click(),
+        |ui| {
             let button = match &server.status {
                 ServerStatus::NeedsSignIn => Some((
                     "Sign in",
@@ -252,19 +353,47 @@ fn server_row(ui: &mut egui::Ui, server: &Server, actions: &mut Vec<Action>) {
                 _ => None,
             };
             if let Some((label, hover, action)) = button
-                && ui.small_button(label).on_hover_text(hover).clicked()
+                && theme::soft_button(ui, label).on_hover_text(hover).clicked()
             {
                 actions.push(action);
             }
-            let chip = theme::chip(ui, &text, color);
+            let status = ui.label(RichText::new(&text).size(12.0).color(muted));
             if let ServerStatus::Failed(error) = &server.status {
-                chip.on_hover_text(error);
+                status.on_hover_text(error);
             }
-            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                ui.add(egui::Label::new(RichText::new(&server.name).small()).truncate());
-            });
-        });
-    });
+        },
+    );
+    let enabled = server.status != ServerStatus::Disabled;
+    theme::popup_above(
+        &row,
+        egui::Popup::menu(&row).align(egui::RectAlign::BOTTOM_END),
+        |ui| {
+            ui.set_min_width(200.0);
+            if enabled && menu_entry(ui, None, "Reconnect") {
+                actions.push(Action::ReconnectMcpServer(server.name.clone()));
+            }
+            if server.status == ServerStatus::NeedsSignIn && menu_entry(ui, None, "Sign in…") {
+                actions.push(Action::SignInMcpServer(server.name.clone()));
+            }
+            let toggle = if enabled { "Turn off" } else { "Turn on" };
+            if menu_entry(ui, None, toggle) {
+                actions.push(Action::SetMcpServerEnabled(server.name.clone(), !enabled));
+            }
+            ui.separator();
+            if menu_entry(ui, Some(Icon::Pencil), "Edit…") {
+                actions.push(Action::EditMcpServer(server.name.clone()));
+            }
+        },
+    );
+}
+
+/// `server › tool` for an MCP function name, when a server has that tool.
+fn mcp_tool_name(servers: &[Server], function: &str) -> Option<String> {
+    servers
+        .iter()
+        .flat_map(|s| &s.tools)
+        .find(|t| t.function == function)
+        .map(|t| format!("{} › {}", t.server, t.def.name))
 }
 
 /// `1 tool`, `3 tools`.
@@ -276,38 +405,29 @@ fn plural_tools(n: usize) -> String {
     }
 }
 
-/// The skills that are on, by name; the description shows on hover.
-fn skills(ui: &mut egui::Ui, skills: &[&Skill]) {
+// ---------------------------------------------------------------------------
+// Skills
+
+/// The skills that are on, as tags; the description shows on hover.
+pub(super) fn skills(ui: &mut egui::Ui, skills: &[&Skill]) {
     let summary = (!skills.is_empty()).then(|| skills.len().to_string());
     section(ui, "Skills", summary.as_deref(), |ui| {
         if skills.is_empty() {
-            empty(ui, "No skills");
+            empty(ui, "No skills are on.");
             return;
         }
-        let muted = theme::muted(ui.visuals());
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+        pills(ui, |ui| {
             for skill in skills.iter().take(MAX_SKILLS) {
-                // A single label, not `theme::chip`'s frame: only whole
-                // widgets move to the next line, and a frame would overflow.
-                let name = RichText::new(format!(" {} ", cut_chars(&skill.name, MAX_NAME_CHARS)))
-                    .size(11.5)
-                    .color(muted)
-                    .background_color(muted.gamma_multiply(0.16));
-                let chip = ui.add(egui::Label::new(name).wrap_mode(egui::TextWrapMode::Extend));
+                let tag = pill(ui, &cut_chars(&skill.name, MAX_NAME_CHARS));
                 let description = skill.description.split_whitespace().collect::<Vec<_>>();
                 if !description.is_empty() {
-                    chip.on_hover_text(cut_chars(&description.join(" "), DESCRIPTION_CHARS));
+                    tag.on_hover_text(cut_chars(&description.join(" "), DESCRIPTION_CHARS));
                 }
             }
             let rest = &skills[skills.len().min(MAX_SKILLS)..];
             if !rest.is_empty() {
                 let names: Vec<&str> = rest.iter().map(|s| s.name.as_str()).collect();
-                let more = RichText::new(format!("+{} more", rest.len()))
-                    .small()
-                    .color(muted);
-                ui.add(egui::Label::new(more).wrap_mode(egui::TextWrapMode::Extend))
-                    .on_hover_text(names.join(", "));
+                pill(ui, &format!("+{} more", rest.len())).on_hover_text(names.join(", "));
             }
         });
     });
@@ -321,9 +441,16 @@ fn cut_chars(text: &str, max: usize) -> String {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Always allowed
+
 /// Commands and MCP tools this chat runs without asking, with a button to
 /// forget them. Hidden when there are none.
-fn always_allowed(ui: &mut egui::Ui, props: &InspectorProps<'_>, actions: &mut Vec<Action>) {
+pub(super) fn always_allowed(
+    ui: &mut egui::Ui,
+    props: &InspectorProps<'_>,
+    actions: &mut Vec<Action>,
+) {
     let Some(chat) = props.chat else {
         return;
     };
@@ -332,30 +459,41 @@ fn always_allowed(ui: &mut egui::Ui, props: &InspectorProps<'_>, actions: &mut V
         return;
     }
     let summary = count.to_string();
-    section(ui, "Always allowed", Some(&summary), |ui| {
-        for allowed in &chat.allowed_commands {
-            ui.add(
-                egui::Label::new(RichText::new(&allowed.command).small().monospace()).truncate(),
-            )
-            .on_hover_text(format!(
-                "{}\nin {}",
-                allowed.command,
-                allowed.dir.display()
-            ));
-        }
-        for function in &chat.allowed_tools {
-            ui.add(egui::Label::new(RichText::new(function).small().monospace()).truncate())
-                .on_hover_text("MCP tool");
-        }
-        ui.add_space(2.0);
-        if ui
-            .small_button("Clear")
-            .on_hover_text("Ask again before running these in this chat")
-            .clicked()
-        {
-            actions.push(Action::ClearAllowedCommands);
-        }
-    });
+    let clear = section_with_action(
+        ui,
+        "Always allowed",
+        Some(&summary),
+        Some(("Clear", "Ask again before running these in this chat")),
+        |ui| {
+            for allowed in &chat.allowed_commands {
+                item(
+                    ui,
+                    Lead::Icon(Icon::Terminal),
+                    RichText::new(&allowed.command).monospace().size(12.0),
+                    None,
+                    Sense::hover(),
+                )
+                .on_hover_text(format!(
+                    "{}\nin {}",
+                    allowed.command,
+                    allowed.dir.display()
+                ));
+            }
+            for function in &chat.allowed_tools {
+                let (label, hover) = match mcp_tool_name(props.mcp_servers, function) {
+                    Some(name) => (RichText::new(&name), format!("MCP tool {name}")),
+                    None => (
+                        RichText::new(function).monospace().size(12.0),
+                        "MCP tool (its server isn't connected)".to_owned(),
+                    ),
+                };
+                item(ui, Lead::Icon(Icon::Plug), label, None, Sense::hover()).on_hover_text(hover);
+            }
+        },
+    );
+    if clear {
+        actions.push(Action::ClearAllowedCommands);
+    }
 }
 
 #[cfg(test)]
@@ -382,5 +520,38 @@ mod tests {
             hover.as_deref(),
             Some("Tracks origin/main\n2 commits to push\n1 commit to pull")
         );
+    }
+
+    #[test]
+    fn describes_branch_sync() {
+        let mut git = GitInfo::default();
+        assert_eq!(branch_sync(&git).as_deref(), Some("Local only"));
+        git.upstream = Some("origin/main".into());
+        assert_eq!(branch_sync(&git).as_deref(), Some("Up to date"));
+        git.ahead = 2;
+        assert_eq!(branch_sync(&git).as_deref(), Some("↑2"));
+        git.behind = 1;
+        assert_eq!(branch_sync(&git).as_deref(), Some("↑2 ↓1"));
+        git.ahead = 0;
+        assert_eq!(branch_sync(&git).as_deref(), Some("↓1"));
+        git.upstream_gone = true;
+        assert_eq!(branch_sync(&git).as_deref(), Some("Upstream gone"));
+    }
+
+    #[test]
+    fn counts_files() {
+        assert_eq!(plural_files(1), "1 file");
+        assert_eq!(plural_files(0), "0 files");
+        assert_eq!(plural_files(3), "3 files");
+    }
+
+    #[test]
+    fn labels_the_parent_folder() {
+        assert_eq!(parent_label(Path::new("/")), "");
+        assert_eq!(parent_label(Path::new("/srv/app")), "/srv");
+        if let Some(home) = dirs::home_dir() {
+            assert_eq!(parent_label(&home.join("project")), "~");
+            assert_eq!(parent_label(&home.join("dev/project")), "~/dev");
+        }
     }
 }

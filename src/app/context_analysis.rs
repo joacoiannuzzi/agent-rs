@@ -73,6 +73,22 @@ impl Category {
         Category::Other,
     ];
 
+    /// A shorter name, for tight spaces like the info panel's legend.
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Category::System => "System prompt",
+            Category::Tools => "Tool definitions",
+            Category::User => "Your messages",
+            Category::Assistant => "Replies",
+            Category::Reasoning => "Reasoning",
+            Category::ToolCalls => "Tool calls",
+            Category::ToolResults => "Tool results",
+            Category::Attachments => "Attachments",
+            Category::Summary => "Summary",
+            Category::Other => "Other",
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Category::System => "System prompt and environment",
@@ -608,6 +624,13 @@ pub struct ContextPanel {
     cache: Option<(Key, Instant, Analysis)>,
 }
 
+impl ContextPanel {
+    /// The open chat's latest measured context, if any.
+    pub fn analysis(&self) -> Option<&Analysis> {
+        self.cache.as_ref().map(|(_, _, analysis)| analysis)
+    }
+}
+
 impl AgentApp {
     /// Opens or closes the context panel.
     pub(super) fn toggle_context_panel(&mut self) {
@@ -641,7 +664,9 @@ impl AgentApp {
         context_panel::show(ctx, &mut panel.open, props)
     }
 
-    fn refresh_analysis(&mut self) {
+    /// Measures the open chat's context again when it changed (or every few
+    /// seconds); the context panel and the info panel read the result.
+    pub(super) fn refresh_analysis(&mut self) {
         let Some((slug, window)) = self
             .current_model()
             .map(|m| (m.slug.clone(), m.context_window()))
