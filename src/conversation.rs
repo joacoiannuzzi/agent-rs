@@ -33,15 +33,30 @@ pub enum ToolState {
     Invalid,
 }
 
+/// What a tool call does when it runs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ToolKind {
+    /// Runs `command` in the shell.
+    #[default]
+    Shell,
+    /// Applies the patch in `command`.
+    Patch,
+}
+
 /// One tool call the model made, and what came of it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ToolRun {
     pub call_id: String,
     /// The tool's name, as the model called it.
     pub name: String,
-    /// The model's raw JSON arguments.
+    /// The model's raw arguments: JSON for function calls, text for custom ones.
     pub arguments: String,
-    /// The command line to show.
+    #[serde(default)]
+    pub kind: ToolKind,
+    /// A custom (freeform) tool call, answered with `custom_tool_call_output`.
+    #[serde(default)]
+    pub custom: bool,
+    /// The command line or patch to show.
     pub command: String,
     pub workdir: Option<String>,
     pub state: ToolState,
@@ -64,12 +79,53 @@ impl ToolRun {
     }
 }
 
+/// A web search the server ran while writing the reply.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WebSearch {
+    pub id: String,
+    /// What it searched for or opened; empty until the server says.
+    pub detail: String,
+    pub done: bool,
+}
+
+impl WebSearch {
+    /// Reads a `web_search_call` item.
+    pub fn from_item(item: &Value) -> Option<Self> {
+        if item["type"] != "web_search_call" {
+            return None;
+        }
+        let action = &item["action"];
+        let text = |key: &str| action[key].as_str().unwrap_or_default().to_owned();
+        let detail = match action["type"].as_str().unwrap_or_default() {
+            "search" => match action["query"].as_str() {
+                Some(query) => query.to_owned(),
+                None => action["queries"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(" · "),
+            },
+            "open_page" => text("url"),
+            "find" | "find_in_page" => format!("'{}' in {}", text("pattern"), text("url")),
+            _ => String::new(),
+        };
+        Some(Self {
+            id: item["id"].as_str().unwrap_or_default().to_owned(),
+            detail,
+            done: item["status"].as_str().is_some_and(|s| s != "in_progress"),
+        })
+    }
+}
+
 /// A piece of a message, in the order it arrived.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Part {
     Reasoning(String),
     Text(String),
     Tool(ToolRun),
+    Search(WebSearch),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -134,6 +190,23 @@ impl Message {
         })
     }
 
+    /// Records a web search starting (`done: false`) or finishing.
+    pub fn update_search(&mut self, search: WebSearch) {
+        let existing = self.parts.iter_mut().find_map(|p| match p {
+            Part::Search(s) if !search.id.is_empty() && s.id == search.id => Some(s),
+            _ => None,
+        });
+        match existing {
+            Some(s) => {
+                if !search.detail.is_empty() {
+                    s.detail = search.detail;
+                }
+                s.done |= search.done;
+            }
+            None => self.parts.push(Part::Search(search)),
+        }
+    }
+
     pub fn tool_mut(&mut self, call_id: &str) -> Option<&mut ToolRun> {
         self.parts.iter_mut().find_map(|p| match p {
             Part::Tool(run) if run.call_id == call_id => Some(run),
@@ -146,13 +219,15 @@ impl Message {
         self.tools().any(ToolRun::is_open)
     }
 
-    /// Adds a `function_call_output` item for every tool that has a result the
-    /// model hasn't been given yet. Returns how many were added.
+    /// Adds an output item for every tool that has a result the model hasn't
+    /// been given yet. Returns how many were added.
     pub fn answer_tools(&mut self) -> usize {
         let answered: Vec<String> = self
             .items
             .iter()
-            .filter(|item| item["type"] == "function_call_output")
+            .filter(|item| {
+                item["type"] == "function_call_output" || item["type"] == "custom_tool_call_output"
+            })
             .filter_map(|item| item["call_id"].as_str().map(str::to_owned))
             .collect();
         let outputs: Vec<Value> = self
@@ -160,8 +235,13 @@ impl Message {
             .filter(|run| !answered.contains(&run.call_id))
             .filter_map(|run| {
                 let result = run.result.as_ref()?;
+                let kind = if run.custom {
+                    "custom_tool_call_output"
+                } else {
+                    "function_call_output"
+                };
                 Some(json!({
-                    "type": "function_call_output",
+                    "type": kind,
                     "call_id": run.call_id,
                     "output": result,
                 }))
@@ -240,8 +320,8 @@ impl Conversation {
             return;
         };
         let reason = match status {
-            Status::Stopped => "The command was not run: the user stopped the reply.",
-            _ => "The command was not run: the reply ended early.",
+            Status::Stopped => "The tool call was not run: the user stopped the reply.",
+            _ => "The tool call was not run: the reply ended early.",
         };
         reply.close_open_tools(reason);
         reply.status = status;
@@ -266,6 +346,8 @@ mod tests {
             call_id: call_id.into(),
             name: "exec_command".into(),
             arguments: "{}".into(),
+            kind: ToolKind::Shell,
+            custom: call_id.starts_with("custom"),
             command: "ls".into(),
             workdir: None,
             state,
@@ -323,6 +405,33 @@ mod tests {
         assert_eq!(reply.answer_tools(), 1);
         assert_eq!(reply.answer_tools(), 0);
         assert_eq!(reply.items[0]["call_id"], "call_1");
+
+        reply
+            .parts
+            .push(tool("custom_1", ToolState::Finished, Some("done")));
+        assert_eq!(reply.answer_tools(), 1);
+        assert_eq!(reply.items[1]["type"], "custom_tool_call_output");
+        assert_eq!(reply.answer_tools(), 0);
+    }
+
+    #[test]
+    fn tracks_web_searches() {
+        let mut c = Conversation::default();
+        c.start_reply();
+        let reply = c.streaming_reply().unwrap();
+        let started = json!({"type": "web_search_call", "id": "ws_1", "status": "in_progress"});
+        reply.update_search(WebSearch::from_item(&started).unwrap());
+        let done = json!({"type": "web_search_call", "id": "ws_1", "status": "completed",
+                          "action": {"type": "search", "query": "rust egui"}});
+        reply.update_search(WebSearch::from_item(&done).unwrap());
+        assert_eq!(
+            reply.parts,
+            vec![Part::Search(WebSearch {
+                id: "ws_1".into(),
+                detail: "rust egui".into(),
+                done: true
+            })]
+        );
     }
 
     #[test]

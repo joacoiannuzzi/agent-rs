@@ -8,6 +8,8 @@ pub struct ModelInfo {
     /// Reasoning effort levels the model accepts; empty if it has no reasoning control.
     pub efforts: Vec<String>,
     pub default_effort: Option<String>,
+    /// Takes `apply_patch` as a freeform tool; otherwise as a function tool.
+    pub freeform_apply_patch: bool,
 }
 
 impl ModelInfo {
@@ -55,6 +57,7 @@ pub fn parse_models(body: &Value) -> Vec<ModelInfo> {
                 display_name: m["display_name"].as_str().unwrap_or(&slug).to_owned(),
                 default_effort: m["default_reasoning_level"].as_str().map(str::to_owned),
                 efforts,
+                freeform_apply_patch: m["apply_patch_tool_type"].as_str() != Some("function"),
                 slug,
             };
             Some((m["priority"].as_i64().unwrap_or(i64::MAX), info))
@@ -74,7 +77,7 @@ mod tests {
         let body = json!({"models": [
             {"slug": "b", "display_name": "Model B", "priority": 2,
              "supported_reasoning_levels": [{"effort": "low"}, {"effort": "high"}],
-             "default_reasoning_level": "high"},
+             "default_reasoning_level": "high", "apply_patch_tool_type": "function"},
             {"slug": "hidden", "visibility": "hide", "priority": 0},
             {"slug": "a", "priority": 1},
         ]});
@@ -94,5 +97,6 @@ mod tests {
             Some("high")
         );
         assert_eq!(models[0].effort_or_default(Some("low")), None);
+        assert!(models[0].freeform_apply_patch && !models[1].freeform_apply_patch);
     }
 }

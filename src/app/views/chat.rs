@@ -1,10 +1,18 @@
-use eframe::egui::{self, Align, Color32, CornerRadius, Layout, Margin, RichText};
+use eframe::egui::text::LayoutJob;
+use eframe::egui::{
+    self, Align, Color32, CornerRadius, FontId, Layout, Margin, RichText, TextFormat,
+};
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 
 use super::centered_column;
 use crate::app::action::Action;
 use crate::app::theme;
-use crate::conversation::{Conversation, Message, Part, Role, Status, ToolRun, ToolState};
+use crate::conversation::{
+    Conversation, Message, Part, Role, Status, ToolKind, ToolRun, ToolState, WebSearch,
+};
+use crate::tools::patch;
+
+const SUCCESS: Color32 = Color32::from_rgb(110, 170, 110);
 
 const SUGGESTIONS: [(&str, &str); 3] = [
     (
@@ -133,15 +141,17 @@ fn assistant_message(
                     action = Some(a);
                 }
             }
+            Part::Search(search) => web_search_row(ui, search, streaming),
         }
     }
 
     // Something is happening that no part shows yet.
     let tool_busy = message.has_open_tools();
-    let showing_text = matches!(
-        message.parts.last(),
-        Some(Part::Text(_) | Part::Reasoning(_))
-    );
+    let showing_text = match message.parts.last() {
+        Some(Part::Text(_) | Part::Reasoning(_)) => true,
+        Some(Part::Search(search)) => !search.done,
+        _ => false,
+    };
     if streaming && !tool_busy && !showing_text {
         ui.horizontal(|ui| {
             ui.spinner();
@@ -178,7 +188,31 @@ fn assistant_message(
     action
 }
 
-/// A command the model wants to run, with its approval buttons or its result.
+/// A web search the server ran (or is running) for the reply.
+fn web_search_row(ui: &mut egui::Ui, search: &WebSearch, streaming: bool) {
+    let muted = theme::muted(ui.visuals());
+    let running = streaming && !search.done;
+    ui.horizontal_wrapped(|ui| {
+        if running {
+            ui.spinner();
+        }
+        let verb = if running {
+            "Searching the web"
+        } else {
+            "Searched the web"
+        };
+        ui.label(RichText::new(verb).small().strong().color(muted));
+        if !search.detail.is_empty() {
+            ui.add(
+                egui::Label::new(RichText::new(&search.detail).small().color(muted))
+                    .selectable(true)
+                    .wrap(),
+            );
+        }
+    });
+}
+
+/// A command or patch the model wants to run, with its approval buttons or its result.
 fn tool_card(ui: &mut egui::Ui, key: Key<'_>, run: &ToolRun) -> Option<Action> {
     let mut action = None;
     let visuals = ui.visuals().clone();
@@ -198,8 +232,10 @@ fn tool_card(ui: &mut egui::Ui, key: Key<'_>, run: &ToolRun) -> Option<Action> {
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
 
+            let is_patch = run.kind == ToolKind::Patch;
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Shell").small().strong().color(muted));
+                let title = if is_patch { "Patch" } else { "Shell" };
+                ui.label(RichText::new(title).small().strong().color(muted));
                 if let Some(dir) = &run.workdir {
                     ui.label(RichText::new(format!("in {dir}")).small().color(muted));
                 }
@@ -215,17 +251,22 @@ fn tool_card(ui: &mut egui::Ui, key: Key<'_>, run: &ToolRun) -> Option<Action> {
                     state_badge(ui, run);
                 });
             });
-            ui.add(
-                egui::Label::new(RichText::new(format!("$ {}", run.command)).monospace())
-                    .selectable(true)
-                    .wrap(),
-            );
+            if is_patch {
+                patch_body(ui, key, run);
+            } else {
+                ui.add(
+                    egui::Label::new(RichText::new(format!("$ {}", run.command)).monospace())
+                        .selectable(true)
+                        .wrap(),
+                );
+            }
 
             match run.state {
                 ToolState::Pending => {
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
-                        if ui.add(theme::primary_button(ui, "Run")).clicked() {
+                        let label = if is_patch { "Apply" } else { "Run" };
+                        if ui.add(theme::primary_button(ui, label)).clicked() {
                             action = Some(Action::ApproveTool(run.call_id.clone()));
                         }
                         if ui.button("Deny").clicked() {
@@ -236,8 +277,24 @@ fn tool_card(ui: &mut egui::Ui, key: Key<'_>, run: &ToolRun) -> Option<Action> {
                 ToolState::Running => {
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.label(RichText::new("Running…").color(muted));
+                        let label = if is_patch {
+                            "Applying…"
+                        } else {
+                            "Running…"
+                        };
+                        ui.label(RichText::new(label).color(muted));
                     });
+                }
+                // The file list above already says what an applied patch did.
+                ToolState::Finished if is_patch && run.exit_code == Some(0) => {}
+                ToolState::Finished if is_patch => {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(&run.output).color(ui.visuals().error_fg_color),
+                        )
+                        .selectable(true)
+                        .wrap(),
+                    );
                 }
                 ToolState::Finished | ToolState::Invalid if !run.output.is_empty() => {
                     egui::CollapsingHeader::new(RichText::new("Output").small().color(muted))
@@ -247,6 +304,9 @@ fn tool_card(ui: &mut egui::Ui, key: Key<'_>, run: &ToolRun) -> Option<Action> {
                             egui::ScrollArea::vertical()
                                 .id_salt(("tool-output-scroll", key))
                                 .max_height(260.0)
+                                // Near the bottom of the chat the space left is small;
+                                // don't shrink below the content (or this height).
+                                .min_scrolled_height(260.0)
                                 .show(ui, |ui| {
                                     ui.add(
                                         egui::Label::new(
@@ -274,8 +334,12 @@ fn state_badge(ui: &mut egui::Ui, run: &ToolRun) {
     let (text, color) = match run.state {
         ToolState::Pending => ("Needs approval".to_owned(), theme::ACCENT),
         ToolState::Running => ("Running".to_owned(), muted),
+        ToolState::Finished if run.kind == ToolKind::Patch => match run.exit_code {
+            Some(0) => ("Applied".to_owned(), SUCCESS),
+            _ => ("Failed".to_owned(), error),
+        },
         ToolState::Finished => match run.exit_code {
-            Some(0) => ("Exit 0".to_owned(), Color32::from_rgb(110, 170, 110)),
+            Some(0) => ("Exit 0".to_owned(), SUCCESS),
             Some(code) => (format!("Exit {code}"), error),
             None => ("Stopped".to_owned(), error),
         },
@@ -284,4 +348,65 @@ fn state_badge(ui: &mut egui::Ui, run: &ToolRun) {
         ToolState::Invalid => ("Invalid call".to_owned(), error),
     };
     ui.label(RichText::new(text).small().strong().color(color));
+}
+
+/// The files a patch touches and its diff, open while it waits for approval.
+fn patch_body(ui: &mut egui::Ui, key: Key<'_>, run: &ToolRun) {
+    let muted = theme::muted(ui.visuals());
+    match patch::parse(&run.command) {
+        Ok(hunks) => {
+            ui.add(
+                egui::Label::new(RichText::new(patch::summary(&hunks)).monospace())
+                    .selectable(true)
+                    .wrap(),
+            );
+        }
+        // Invalid patches show their error below; the raw text is in the diff.
+        Err(_) => {
+            ui.label(RichText::new("Malformed patch").small().color(muted));
+        }
+    }
+    egui::CollapsingHeader::new(RichText::new("Diff").small().color(muted))
+        .id_salt(("patch-diff", key))
+        .open(run.state.eq(&ToolState::Pending).then_some(true))
+        .default_open(false)
+        .show(ui, |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt(("patch-diff-scroll", key))
+                .max_height(320.0)
+                // Near the bottom of the chat the space left is small; don't
+                // shrink below the content (or this height).
+                .min_scrolled_height(320.0)
+                .show(ui, |ui| {
+                    ui.add(egui::Label::new(diff_layout(ui, &run.command)).selectable(true));
+                });
+        });
+}
+
+/// The patch text colored like a diff: additions green, removals red.
+fn diff_layout(ui: &egui::Ui, patch_text: &str) -> LayoutJob {
+    let visuals = ui.visuals();
+    let font = FontId::monospace(12.5);
+    let mut job = LayoutJob::default();
+    for line in patch_text.lines() {
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        if matches!(line.trim(), "*** Begin Patch" | "*** End Patch") {
+            continue;
+        }
+        let color = if line.starts_with("***") {
+            visuals.strong_text_color()
+        } else if line.starts_with('+') {
+            SUCCESS
+        } else if line.starts_with('-') {
+            visuals.error_fg_color
+        } else if line.starts_with("@@") {
+            theme::ACCENT
+        } else {
+            theme::muted(visuals)
+        };
+        let format = TextFormat::simple(font.clone(), color);
+        job.append(line, 0.0, format.clone());
+        job.append("\n", 0.0, format);
+    }
+    job
 }

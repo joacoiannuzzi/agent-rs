@@ -7,14 +7,16 @@ use serde_json::Value;
 
 use super::AgentApp;
 use crate::codex::{ChatRequest, StreamEvent, TitleRequest, conversation_input};
-use crate::conversation::{Message, Part, Status, ToolRun, ToolState};
+use crate::conversation::{Message, Part, Status, ToolKind, ToolRun, ToolState, WebSearch};
 use crate::tools;
+use crate::tools::patch::{self, PatchOutput};
 use crate::tools::shell::{self, ShellCall, ShellOutput};
 
 /// Model rounds allowed in one turn before it is cut short.
 const MAX_TOOL_ROUNDS: usize = 50;
 
-const DENIED: &str = "The user declined to run this command.";
+const DENIED_COMMAND: &str = "The user declined to run this command.";
+const DENIED_PATCH: &str = "The user declined to apply this patch.";
 
 impl AgentApp {
     pub(super) fn send(&mut self, text: String) {
@@ -63,9 +65,19 @@ impl AgentApp {
                     reply.push_reasoning(&delta);
                 }
             }
+            StreamEvent::ItemStarted(item) => {
+                if let Some(reply) = self.streaming_reply()
+                    && let Some(search) = WebSearch::from_item(&item)
+                {
+                    reply.update_search(search);
+                }
+            }
             StreamEvent::Item(item) => {
                 let mut pending = None;
                 if let Some(reply) = self.streaming_reply() {
+                    if let Some(search) = WebSearch::from_item(&item) {
+                        reply.update_search(search);
+                    }
                     if let Some(run) = tool_run_from(&item) {
                         if run.state == ToolState::Pending {
                             pending = Some(run.call_id.clone());
@@ -122,20 +134,31 @@ impl AgentApp {
         }
     }
 
-    /// Starts a pending command; `auto` marks it as run without asking.
+    /// Starts a pending tool call; `auto` marks it as run without asking.
     fn run_tool(&mut self, call_id: &str, auto: bool) {
-        let mut call = None;
+        let mut job = None;
         self.update_tool(call_id, |run| {
             if run.state == ToolState::Pending {
-                // Pending calls were parsed when they arrived, so this succeeds.
-                call = ShellCall::parse(&run.arguments).ok();
+                job = Some(run.clone());
                 run.state = ToolState::Running;
                 run.auto_approved = auto;
             }
         });
-        if let Some(call) = call {
-            self.backend
-                .run_shell(call_id.to_owned(), call, self.workdir.clone());
+        let Some(run) = job else {
+            return;
+        };
+        match run.kind {
+            // Pending calls were checked when they arrived, so parsing succeeds.
+            ToolKind::Shell => match ShellCall::parse(&run.arguments) {
+                Ok(call) => self
+                    .backend
+                    .run_shell(call_id.to_owned(), call, self.workdir.clone()),
+                Err(error) => self.on_tool_finished(call_id, ShellOutput::error(error)),
+            },
+            ToolKind::Patch => {
+                let dir = shell::resolve_dir(run.workdir.as_deref(), &self.workdir);
+                self.backend.run_patch(call_id.to_owned(), run.command, dir);
+            }
         }
     }
 
@@ -143,7 +166,11 @@ impl AgentApp {
         self.update_tool(call_id, |run| {
             if run.state == ToolState::Pending {
                 run.state = ToolState::Denied;
-                run.result = Some(DENIED.to_owned());
+                let reason = match run.kind {
+                    ToolKind::Shell => DENIED_COMMAND,
+                    ToolKind::Patch => DENIED_PATCH,
+                };
+                run.result = Some(reason.to_owned());
             }
         });
         self.advance_turn();
@@ -156,6 +183,18 @@ impl AgentApp {
                 run.output = output.for_display();
                 run.exit_code = output.exit_code;
                 run.result = Some(output.for_model());
+            }
+        });
+        self.advance_turn();
+    }
+
+    pub(super) fn on_patch_finished(&mut self, call_id: &str, output: PatchOutput) {
+        self.update_tool(call_id, |run| {
+            if run.state == ToolState::Running {
+                run.state = ToolState::Finished;
+                run.exit_code = Some(if output.success { 0 } else { 1 });
+                run.result = Some(output.for_model());
+                run.output = output.summary;
             }
         });
         self.advance_turn();
@@ -194,7 +233,10 @@ impl AgentApp {
     }
 
     fn request_round(&mut self, chat_id: &str) {
-        let Some(model) = self.current_model().map(|m| m.slug.clone()) else {
+        let Some((model, freeform)) = self
+            .current_model()
+            .map(|m| (m.slug.clone(), m.freeform_apply_patch))
+        else {
             self.finish_stream(Status::Failed("Choose a model to continue.".into()));
             return;
         };
@@ -205,7 +247,7 @@ impl AgentApp {
             model,
             effort: self.settings.effort.clone(),
             input: conversation_input(&chat.conversation),
-            tools: tools::specs(),
+            tools: tools::specs(freeform),
             environment: self.environment(),
         };
         self.backend.send_chat(request);
@@ -261,10 +303,10 @@ impl AgentApp {
     /// Facts about this machine for the system prompt.
     fn environment(&self) -> String {
         let approval = if self.bypass_permissions {
-            "off. Commands run as soon as you call the tool, without the user seeing them first, \
-so be careful with anything that changes files or settings"
+            "off. Commands and patches run as soon as you call the tool, without the user seeing \
+them first, so be careful with anything that changes files or settings"
         } else {
-            "on. The user sees each command and approves it before it runs"
+            "on. The user sees each command and patch and approves it before it runs"
         };
         format!(
             "Environment:\n- Operating system: {}\n- Shell: {}\n- Default working directory: {}\n\
@@ -276,18 +318,30 @@ so be careful with anything that changes files or settings"
     }
 }
 
-/// A tool run for a `function_call` output item; other items give `None`.
-/// Calls that can't run are marked invalid with an error for the model.
+/// A tool run for a `function_call` or `custom_tool_call` output item; other
+/// items give `None`. Calls that can't run are marked invalid with an error
+/// for the model.
 fn tool_run_from(item: &Value) -> Option<ToolRun> {
-    if item["type"] != "function_call" {
-        return None;
-    }
+    let custom = match item["type"].as_str()? {
+        "function_call" => false,
+        "custom_tool_call" => true,
+        _ => return None,
+    };
     let name = item["name"].as_str().unwrap_or_default().to_owned();
-    let arguments = item["arguments"].as_str().unwrap_or("{}").to_owned();
+    let arguments = if custom {
+        item["input"].as_str().unwrap_or_default()
+    } else {
+        item["arguments"].as_str().unwrap_or("{}")
+    }
+    .to_owned();
     let mut run = ToolRun {
         call_id: item["call_id"].as_str()?.to_owned(),
-        name: name.clone(),
-        arguments: arguments.clone(),
+        kind: if name == patch::NAME {
+            ToolKind::Patch
+        } else {
+            ToolKind::Shell
+        },
+        custom,
         command: String::new(),
         workdir: None,
         state: ToolState::Pending,
@@ -295,29 +349,53 @@ fn tool_run_from(item: &Value) -> Option<ToolRun> {
         exit_code: None,
         result: None,
         auto_approved: false,
+        name,
+        arguments,
     };
-    let invalid = |run: &mut ToolRun, command: String, error: String| {
-        run.command = command;
-        run.state = ToolState::Invalid;
-        run.output = error.clone();
-        run.result = Some(error);
-    };
-    if name != shell::NAME {
-        let error = format!(
-            "Unknown tool `{name}`. The available tool is `{}`.",
-            shell::NAME
-        );
-        invalid(&mut run, name, error);
-        return Some(run);
-    }
-    match ShellCall::parse(&arguments) {
-        Ok(call) => {
-            run.command = call.cmd;
-            run.workdir = call.workdir;
+    match prepare(&run.name, &run.arguments, custom) {
+        Ok((kind, command, workdir)) => {
+            run.kind = kind;
+            run.command = command;
+            run.workdir = workdir;
         }
-        Err(error) => invalid(&mut run, arguments, error),
+        Err(error) => {
+            run.command = run.arguments.clone();
+            run.state = ToolState::Invalid;
+            run.output = error.clone();
+            run.result = Some(error);
+        }
     }
     Some(run)
+}
+
+/// Checks a call and works out what it will do: the kind, the command or
+/// patch to show, and its directory.
+fn prepare(
+    name: &str,
+    arguments: &str,
+    custom: bool,
+) -> Result<(ToolKind, String, Option<String>), String> {
+    let checked_patch = |text: String, workdir: Option<String>| {
+        patch::parse(&text).map_err(|e| format!("Invalid patch: {e}"))?;
+        Ok((ToolKind::Patch, text, workdir))
+    };
+    match (name, custom) {
+        (shell::NAME, false) => {
+            let call = ShellCall::parse(arguments)?;
+            // Codex models sometimes send patches as `apply_patch <<'EOF'`.
+            match patch::patch_from_shell_command(&call.cmd) {
+                Some(text) => checked_patch(text, call.workdir),
+                None => Ok((ToolKind::Shell, call.cmd, call.workdir)),
+            }
+        }
+        (patch::NAME, true) => checked_patch(arguments.to_owned(), None),
+        (patch::NAME, false) => checked_patch(patch::patch_from_arguments(arguments)?, None),
+        _ => Err(format!(
+            "Unknown tool `{name}`. The available tools are `{}` and `{}`.",
+            shell::NAME,
+            patch::NAME
+        )),
+    }
 }
 
 #[cfg(test)]
@@ -336,10 +414,33 @@ mod tests {
         );
         assert_eq!(run.workdir.as_deref(), Some("/tmp"));
 
-        let unknown = json!({"type": "function_call", "call_id": "c2", "name": "apply_patch", "arguments": "{}"});
+        let unknown = json!({"type": "function_call", "call_id": "c2", "name": "read_file", "arguments": "{}"});
         let run = tool_run_from(&unknown).unwrap();
         assert_eq!(run.state, ToolState::Invalid);
         assert!(run.result.unwrap().contains("exec_command"));
+
+        let patch = "*** Begin Patch\n*** Delete File: a.txt\n*** End Patch";
+        let custom = json!({"type": "custom_tool_call", "call_id": "c3", "name": "apply_patch", "input": patch});
+        let run = tool_run_from(&custom).unwrap();
+        assert_eq!(
+            (run.kind, run.custom, run.state),
+            (ToolKind::Patch, true, ToolState::Pending)
+        );
+        assert_eq!(run.command, patch);
+
+        let bad = json!({"type": "custom_tool_call", "call_id": "c4", "name": "apply_patch", "input": "nope"});
+        let run = tool_run_from(&bad).unwrap();
+        assert_eq!((run.kind, run.state), (ToolKind::Patch, ToolState::Invalid));
+        assert!(run.result.unwrap().starts_with("Invalid patch"));
+
+        let heredoc = json!({"type": "function_call", "call_id": "c5", "name": "exec_command",
+            "arguments": json!({"cmd": format!("apply_patch <<'EOF'\n{patch}\nEOF"), "workdir": "src"}).to_string()});
+        let run = tool_run_from(&heredoc).unwrap();
+        assert_eq!((run.kind, run.custom), (ToolKind::Patch, false));
+        assert_eq!(
+            (run.command.as_str(), run.workdir.as_deref()),
+            (patch, Some("src"))
+        );
 
         let message = json!({"type": "message", "role": "assistant", "content": []});
         assert!(tool_run_from(&message).is_none());

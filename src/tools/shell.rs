@@ -79,17 +79,7 @@ impl ShellCall {
 
     /// Where the command runs: `workdir` if given (relative to `default_dir`), else `default_dir`.
     pub fn resolve_workdir(&self, default_dir: &Path) -> PathBuf {
-        match self.workdir.as_deref().map(str::trim) {
-            Some(dir) if !dir.is_empty() => {
-                let dir = expand_home(dir);
-                if dir.is_absolute() {
-                    dir
-                } else {
-                    default_dir.join(dir)
-                }
-            }
-            _ => default_dir.to_owned(),
-        }
+        resolve_dir(self.workdir.as_deref(), default_dir)
     }
 
     pub async fn run(&self, default_dir: &Path) -> ShellOutput {
@@ -155,6 +145,11 @@ pub struct ShellOutput {
 }
 
 impl ShellOutput {
+    /// A command that could not be started.
+    pub fn error(error: String) -> Self {
+        Self::failed(error, Instant::now())
+    }
+
     fn failed(error: String, started: Instant) -> Self {
         Self {
             exit_code: None,
@@ -229,6 +224,21 @@ pub fn shell_name() -> String {
         .and_then(|s| s.rsplit('/').next().map(str::to_owned))
         .filter(|s| ["bash", "zsh", "sh", "ksh", "dash"].contains(&s.as_str()))
         .unwrap_or_else(|| "sh".to_owned())
+}
+
+/// `dir` if given (relative to `default_dir`, `~` for home), else `default_dir`.
+pub fn resolve_dir(dir: Option<&str>, default_dir: &Path) -> PathBuf {
+    match dir.map(str::trim) {
+        Some(dir) if !dir.is_empty() => {
+            let dir = expand_home(dir);
+            if dir.is_absolute() {
+                dir
+            } else {
+                default_dir.join(dir)
+            }
+        }
+        _ => default_dir.to_owned(),
+    }
 }
 
 fn expand_home(dir: &str) -> PathBuf {

@@ -12,6 +12,7 @@ use tokio::task::JoinHandle;
 use crate::auth::{Account, AuthStore};
 use crate::chats::ChatId;
 use crate::codex::{ApiError, ChatRequest, CodexClient, ModelInfo, StreamEvent, TitleRequest};
+use crate::tools::patch::{self, PatchOutput};
 use crate::tools::shell::{ShellCall, ShellOutput};
 
 pub type TaskId = u64;
@@ -33,6 +34,10 @@ pub enum BackendEvent {
     ToolFinished {
         call_id: String,
         output: ShellOutput,
+    },
+    PatchFinished {
+        call_id: String,
+        output: PatchOutput,
     },
     LoginUrl {
         id: TaskId,
@@ -183,6 +188,22 @@ impl Backend {
         let handle = self.rt.spawn(async move {
             let output = call.run(&default_dir).await;
             emit.send(BackendEvent::ToolFinished { call_id, output });
+        });
+        self.tools.retain(|task| !task.is_finished());
+        self.tools.push(handle);
+    }
+
+    /// Applies a patch with paths relative to `dir`.
+    pub fn run_patch(&mut self, call_id: String, patch_text: String, dir: PathBuf) {
+        let emit = self.emitter.clone();
+        let handle = self.rt.spawn(async move {
+            let output = tokio::task::spawn_blocking(move || patch::apply(&patch_text, &dir))
+                .await
+                .unwrap_or_else(|e| PatchOutput {
+                    success: false,
+                    summary: format!("The patch could not be applied: {e}"),
+                });
+            emit.send(BackendEvent::PatchFinished { call_id, output });
         });
         self.tools.retain(|task| !task.is_finished());
         self.tools.push(handle);

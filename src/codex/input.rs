@@ -71,11 +71,19 @@ fn replay_item(item: &Value) -> Option<Value> {
             "name": item["name"],
             "arguments": item["arguments"],
         })),
-        "function_call_output" => Some(json!({
-            "type": "function_call_output",
+        "function_call_output" | "custom_tool_call_output" => Some(json!({
+            "type": item["type"],
             "call_id": item["call_id"],
             "output": item["output"],
         })),
+        "custom_tool_call" => Some(json!({
+            "type": "custom_tool_call",
+            "call_id": item["call_id"],
+            "name": item["name"],
+            "input": item["input"],
+        })),
+        // Web searches ran on the server; with `store: false` they can't be
+        // referenced again, and the reply that used them is replayed as text.
         _ => None,
     }
 }
@@ -96,12 +104,18 @@ mod tests {
             json!({"id": "fc_1", "type": "function_call", "status": "completed",
                    "call_id": "call_1", "name": "exec_command", "arguments": "{\"cmd\":\"ls\"}"}),
             json!({"type": "function_call_output", "call_id": "call_1", "output": "a\nb"}),
+            json!({"id": "ws_1", "type": "web_search_call", "status": "completed",
+                   "action": {"type": "search", "query": "x"}}),
+            json!({"id": "ctc_1", "type": "custom_tool_call", "status": "completed",
+                   "call_id": "call_2", "name": "apply_patch", "input": "*** Begin Patch"}),
+            json!({"type": "custom_tool_call_output", "call_id": "call_2", "output": "Success."}),
             json!({"id": "msg_1", "type": "message", "role": "assistant", "status": "completed",
                    "content": [{"type": "output_text", "text": "Two files.", "annotations": []}]}),
         ];
 
         let input = conversation_input(&c);
-        assert_eq!(input.len(), 5); // user + reasoning + call + output + message
+        // user + reasoning + call + output + custom call + output + message
+        assert_eq!(input.len(), 7);
         assert_eq!(input[0]["role"], "user");
         assert_eq!(
             input[1],
@@ -109,7 +123,13 @@ mod tests {
         );
         assert!(input[2].get("id").is_none() && input[2].get("status").is_none());
         assert_eq!(input[3]["output"], "a\nb");
-        assert_eq!(input[4], message_item("assistant", "Two files."));
+        assert_eq!(
+            input[4],
+            json!({"type": "custom_tool_call", "call_id": "call_2", "name": "apply_patch",
+                   "input": "*** Begin Patch"})
+        );
+        assert_eq!(input[5]["type"], "custom_tool_call_output");
+        assert_eq!(input[6], message_item("assistant", "Two files."));
     }
 
     #[test]

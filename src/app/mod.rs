@@ -98,6 +98,9 @@ impl AgentApp {
             BackendEvent::ToolFinished { call_id, output } => {
                 self.on_tool_finished(&call_id, output)
             }
+            BackendEvent::PatchFinished { call_id, output } => {
+                self.on_patch_finished(&call_id, output)
+            }
             BackendEvent::Models(Ok(models)) => {
                 if !models.iter().any(|m| m.slug == self.settings.model)
                     && let Some(first) = models.first()

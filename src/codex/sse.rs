@@ -7,6 +7,9 @@ use serde_json::Value;
 pub enum StreamEvent {
     Text(String),
     Reasoning(String),
+    /// An output item the server started on; only sent for web searches, which
+    /// take a while and have nothing else to show until they finish.
+    ItemStarted(Value),
     /// A finished output item (message, reasoning, tool call), kept to replay as context.
     Item(Value),
     /// The reply finished normally.
@@ -75,6 +78,11 @@ pub fn parse_payload(data: &str) -> Result<Option<StreamEvent>, String> {
         "response.reasoning_summary_part.added" if v["summary_index"].as_u64().unwrap_or(0) > 0 => {
             Some(StreamEvent::Reasoning("\n\n".into()))
         }
+        "response.output_item.added" => v
+            .get("item")
+            .filter(|i| i["type"] == "web_search_call")
+            .cloned()
+            .map(StreamEvent::ItemStarted),
         "response.output_item.done" => v
             .get("item")
             .filter(|i| i.is_object())
@@ -144,6 +152,18 @@ mod tests {
             None
         );
         assert_eq!(p(r#"{"type":"response.created"}"#), None);
+        assert_eq!(
+            p(
+                r#"{"type":"response.output_item.added","item":{"type":"web_search_call","id":"ws_1"}}"#
+            ),
+            Some(StreamEvent::ItemStarted(
+                serde_json::json!({"type":"web_search_call","id":"ws_1"})
+            ))
+        );
+        assert_eq!(
+            p(r#"{"type":"response.output_item.added","item":{"type":"message"}}"#),
+            None
+        );
         assert_eq!(
             p(r#"{"type":"response.completed","response":{}}"#),
             Some(StreamEvent::Completed)

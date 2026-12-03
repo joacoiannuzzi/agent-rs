@@ -2,7 +2,8 @@
 
 A desktop chat app for AI agents, written in Rust with [egui](https://github.com/emilk/egui).
 It signs in with your ChatGPT account (the same OAuth login the Codex CLI uses) and chats
-through the ChatGPT Codex backend. The model can run shell commands, which you approve one by one.
+through the ChatGPT Codex backend. The model can run shell commands and edit files with
+patches (Codex's `apply_patch` format), which you approve one by one, and search the web.
 
 ## Run
 

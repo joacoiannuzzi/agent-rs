@@ -18,10 +18,14 @@ user's computer. Reply in the language the user writes in. Use Markdown when it 
 and lists for structure, fenced code blocks for code. Be concise unless the user asks for detail.
 
 You can run shell commands on this computer with the exec_command tool. Use it when it helps: \
-to inspect files, run programs, or answer questions about this machine. The environment below \
-says whether the user approves each command before it runs. Prefer read-only commands, keep each command focused, and \
+to inspect files, run programs, or answer questions about this machine. Edit files with the \
+apply_patch tool, not with shell commands. The environment below says whether the user approves \
+each command and patch before it runs. Prefer read-only commands, keep each command focused, and \
 say briefly what you are about to do. Do not run destructive commands (deleting or overwriting \
-files, changing system settings) unless the user asked for that.";
+files, changing system settings) unless the user asked for that.
+
+You can search the web with the web_search tool. Use it for recent events, current versions \
+and prices, or anything you are not sure about, and cite the pages you relied on.";
 
 #[derive(Debug)]
 pub enum ApiError {
@@ -358,7 +362,7 @@ mod tests {
                     model: "gpt-test".into(),
                     effort: Some("low".into()),
                     input: vec![message_item("user", "hi")],
-                    tools: crate::tools::specs(),
+                    tools: crate::tools::specs(true),
                     environment: "Environment: test".into(),
                 },
                 move |e| sink.lock().unwrap().push(e),
@@ -395,6 +399,8 @@ mod tests {
                 .ends_with("Environment: test")
         );
         assert_eq!(body["tools"][0]["name"], "exec_command");
+        assert_eq!(body["tools"][1]["type"], "custom");
+        assert_eq!(body["tools"][2]["type"], "web_search");
         assert_eq!(body["include"], json!(["reasoning.encrypted_content"]));
     }
 
