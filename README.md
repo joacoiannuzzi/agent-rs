@@ -210,8 +210,12 @@ A message whose turn changed files gets two more buttons on hover:
   changed from that message on, removes the message and everything after it, and puts the
   message back in the message box. Reverted turns are marked in the transcript.
 
-Only `apply_patch` is tracked: files changed by shell commands (or by sub-agents) are not
-recorded and stay as they are when you revert. A branched chat starts without file history.
+A sub-agent's patches count toward the turn whose `spawn_agent` call started it, even when it
+runs in the background and finishes later: they show in that turn's review and revert with
+it, and the sub-agent's card has **Review changes** for everything it changed.
+
+Only `apply_patch` is tracked: files changed by shell commands are not recorded and stay as
+they are when you revert. A branched chat starts without file history.
 
 ## Background tasks and sub-agents
 

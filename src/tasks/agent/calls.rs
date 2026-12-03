@@ -173,14 +173,21 @@ and MCP tools when they are offered.",
             return format!("The patch was not applied: {reason}");
         }
         on_update(Update::Activity("Editing files".into()));
-        tokio::task::spawn_blocking(move || patch::apply(&text, &dir))
+        let mut output = tokio::task::spawn_blocking(move || patch::apply(&text, &dir))
             .await
             .unwrap_or_else(|e| PatchOutput {
                 success: false,
                 summary: format!("The patch could not be applied: {e}"),
                 changes: Vec::new(),
-            })
-            .for_model()
+            });
+        // Even a patch that failed partway may have written some files.
+        if !output.changes.is_empty() {
+            on_update(Update::Patch {
+                call_id: self.call_id.clone(),
+                changes: std::mem::take(&mut output.changes),
+            });
+        }
+        output.for_model()
     }
 }
 

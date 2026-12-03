@@ -4,7 +4,8 @@
 //! file.
 //!
 //! A turn is a user message and the replies up to the next one; its changes
-//! are those of the `apply_patch` calls in those replies (task news the app
+//! are those of the `apply_patch` calls in those replies, and of the patches
+//! of sub-agents their `spawn_agent` calls started (task news the app
 //! sends counts toward the turn it arrives in).
 
 use std::collections::HashMap;
@@ -176,17 +177,46 @@ impl CheckpointsState {
 impl AgentApp {
     /// Keeps what an applied patch changed, under the turn in progress.
     pub(super) fn record_patch(&mut self, call_id: &str, changes: &[FileChange]) {
-        let Some(chat_id) = self.streaming.clone() else {
+        if let Some(chat_id) = self.streaming.clone() {
+            self.record_changes(&chat_id, call_id, None, changes);
+        }
+    }
+
+    /// Keeps what a sub-agent's patch changed, under the `spawn_agent` call
+    /// that started it, so it shows and reverts with that call's turn even
+    /// when the sub-agent ran in the background.
+    pub(super) fn record_task_patch(
+        &mut self,
+        task_id: &str,
+        call_id: &str,
+        changes: &[FileChange],
+    ) {
+        let Some(task) = self.tasks.get(task_id) else {
             return;
         };
+        let Some(spawned_by) = task.spawned_by.clone() else {
+            return;
+        };
+        let chat_id = task.chat_id.clone();
+        let id = format!("{spawned_by}/{call_id}");
+        self.record_changes(&chat_id, &id, Some(&spawned_by), changes);
+    }
+
+    fn record_changes(
+        &mut self,
+        chat_id: &str,
+        call_id: &str,
+        owner: Option<&str>,
+        changes: &[FileChange],
+    ) {
         if changes.is_empty() {
             return;
         }
-        let (store, history) = self.checkpoints.store_and_history(&chat_id);
+        let (store, history) = self.checkpoints.store_and_history(chat_id);
         let Some(store) = store else {
             return;
         };
-        if let Err(e) = store.record(&chat_id, history, call_id, changes) {
+        if let Err(e) = store.record(chat_id, history, call_id, owner, changes) {
             self.notice = Some(format!("Couldn't save the file history for undo: {e}"));
         }
     }
@@ -453,8 +483,9 @@ pub fn turns(conversation: &Conversation) -> Vec<(usize, Vec<String>)> {
             continue;
         };
         for part in &message.parts {
+            // Sub-agents' patches are recorded under their spawn_agent call.
             if let Part::Tool(run) = part
-                && run.kind == ToolKind::Patch
+                && matches!(run.kind, ToolKind::Patch | ToolKind::Agent)
             {
                 calls.push(run.call_id.clone());
             }
@@ -527,6 +558,50 @@ mod tests {
     }
 
     #[test]
+    fn counts_spawn_agent_calls_toward_their_turn() {
+        let mut c = Conversation::default();
+        c.push_user("one".into());
+        c.start_reply();
+        let mut spawn = patch_call("spawn");
+        if let Part::Tool(run) = &mut spawn {
+            run.kind = ToolKind::Agent;
+            run.name = "spawn_agent".into();
+        }
+        c.streaming_reply().unwrap().parts.push(spawn);
+        c.finish_reply(Status::Done);
+        assert_eq!(turns(&c), vec![(0, vec!["spawn".into()])]);
+    }
+
+    #[test]
+    fn reverts_a_sub_agents_patch_with_the_call_that_started_it() {
+        let dir = crate::checkpoints::tests::temp_dir("app-subagent");
+        let mut state =
+            CheckpointsState::with_store(Some(CheckpointStore::at(dir.join("checkpoints"))));
+        std::fs::write(dir.join("b.txt"), "one\n").unwrap();
+        let output = crate::tools::patch::apply(
+            "*** Begin Patch\n*** Update File: b.txt\n@@\n-one\n+two\n*** End Patch",
+            &dir,
+        );
+        let (store, history) = state.store_and_history("chat");
+        store
+            .unwrap()
+            .record("chat", history, "spawn/s1", Some("spawn"), &output.changes)
+            .unwrap();
+
+        // The turn lists the spawn_agent call, not the sub-agent's own one.
+        assert_eq!(state.history("chat").net_changes(["spawn"]).len(), 1);
+        let plan = RevertPlan::new(state.history("chat"), &["spawn"], RevertScope::Turn).unwrap();
+        let (store, history) = state.store_and_history("chat");
+        assert!(plan.apply(store.unwrap(), "chat", history).is_empty());
+        assert_eq!(std::fs::read_to_string(dir.join("b.txt")).unwrap(), "one\n");
+        assert_eq!(
+            state.history("chat").reverted(["spawn"]),
+            Some(Reverted::All)
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn records_reviews_and_reverts_a_turn() {
         let dir = crate::checkpoints::tests::temp_dir("app");
         let mut state =
@@ -538,7 +613,9 @@ mod tests {
         );
         let (store, history) = state.store_and_history("chat");
         let store = store.unwrap();
-        store.record("chat", history, "a", &output.changes).unwrap();
+        store
+            .record("chat", history, "a", None, &output.changes)
+            .unwrap();
 
         let changes = state.history("chat").net_changes(["a"]);
         let diffs = state.diffs("chat", &changes);

@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 
 use self::calls::Call;
 use crate::chats::AllowedCommand;
+use crate::checkpoints::FileChange;
 use crate::codex::{ApiError, ChatRequest, CodexClient, ModelInfo, StreamEvent, message_item};
 use crate::mcp::SharedTools;
 use crate::permissions::PermissionMode;
@@ -74,6 +75,11 @@ pub enum Update {
     Activity(String),
     /// A line for its log.
     Log(String),
+    /// Its patch `call_id` changed these files; the app keeps them for undo.
+    Patch {
+        call_id: String,
+        changes: Vec<FileChange>,
+    },
 }
 
 /// Runs the sub-agent to the end and returns its final report.

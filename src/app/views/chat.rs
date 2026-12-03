@@ -22,6 +22,7 @@ use super::centered_column;
 use crate::app::action::Action;
 use crate::app::theme::{self, CONTENT_WIDTH, Icon};
 use crate::app::workspace;
+use crate::checkpoints::Reverted;
 use crate::conversation::{
     Conversation, Message, Part, Role, Status, ToolKind, ToolRun, ToolState, WebSearch,
 };
@@ -981,6 +982,13 @@ fn tool_card(
                 | ToolState::Denied
                 | ToolState::Cancelled => {}
             }
+            // A sub-agent's patches, recorded under its spawn_agent call.
+            if run.kind == ToolKind::Agent
+                && patch.is_some()
+                && let Some(a) = changes::review_patch_button(ui, &run.call_id)
+            {
+                action = Some(a);
+            }
         });
     ui.add_space(4.0);
     action
@@ -1049,6 +1057,14 @@ fn state_badge(ui: &mut egui::Ui, run: &ToolRun, patch: Option<&changes::PatchSt
             },
             _ => ("Failed".to_owned(), error),
         },
+        ToolState::Finished
+            if run.kind == ToolKind::Agent && changes::reverted_badge(patch).is_some() =>
+        {
+            match patch.map(|p| p.reverted) {
+                Some(Reverted::All) => ("Changes reverted".to_owned(), muted),
+                _ => ("Changes partly reverted".to_owned(), muted),
+            }
+        }
         ToolState::Finished
             if run.task.is_some() && run.exit_code == Some(0) && runs_in_background(run) =>
         {

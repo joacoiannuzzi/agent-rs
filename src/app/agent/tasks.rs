@@ -260,6 +260,7 @@ which returns what it prints next; read it with `{}` and stop it with `{}`. A \
             waiting,
         );
         if let Some(task) = self.tasks.get_mut(&id) {
+            task.spawned_by = Some(call_id.to_owned());
             task.model = Some(match effort {
                 Some(effort) => format!("{} · {effort}", model.display_name),
                 None => model.display_name.clone(),

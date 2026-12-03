@@ -66,6 +66,7 @@ impl CheckpointStore {
         chat_id: &str,
         history: &mut History,
         call_id: &str,
+        owner: Option<&str>,
         changes: &[FileChange],
     ) -> Result<(), String> {
         let mut edits = Vec::with_capacity(changes.len());
@@ -80,6 +81,7 @@ impl CheckpointStore {
         }
         history.records.push(Record {
             call_id: call_id.to_owned(),
+            owner: owner.map(str::to_owned),
             applied_at: now(),
             edits,
         });
@@ -180,7 +182,7 @@ mod tests {
             moved_from: None,
         };
         store
-            .record("chat-1", &mut history, "call_1", &[change])
+            .record("chat-1", &mut history, "call_1", None, &[change])
             .unwrap();
         let loaded = store.load("chat-1");
         assert_eq!(loaded, history);

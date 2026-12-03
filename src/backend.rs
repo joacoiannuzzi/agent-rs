@@ -13,6 +13,7 @@ use tokio::task::JoinHandle;
 
 use crate::auth::{Account, AuthStore};
 use crate::chats::ChatId;
+use crate::checkpoints::FileChange;
 use crate::codex::{
     ApiError, ChatRequest, CodexClient, CompactRequest, HintRequest, ModelInfo, RateLimits,
     SideRequest, StreamEvent, TitleRequest,
@@ -96,6 +97,12 @@ pub enum BackendEvent {
     TaskActivity {
         task_id: String,
         activity: String,
+    },
+    /// A sub-agent's patch changed files, for undo.
+    TaskPatch {
+        task_id: String,
+        call_id: String,
+        changes: Vec<FileChange>,
     },
     /// A background command or sub-agent ended by itself.
     TaskFinished {
@@ -413,6 +420,11 @@ impl Backend {
                 Update::Log(line) => updates.send(BackendEvent::TaskOutput {
                     task_id: update_id.clone(),
                     chunk: format!("{}\n", line.trim_end()),
+                }),
+                Update::Patch { call_id, changes } => updates.send(BackendEvent::TaskPatch {
+                    task_id: update_id.clone(),
+                    call_id,
+                    changes,
                 }),
             })
             .await;

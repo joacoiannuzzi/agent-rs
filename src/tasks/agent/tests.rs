@@ -459,3 +459,39 @@ async fn reports_what_it_got_done_at_the_round_limit() {
         .unwrap();
     assert!(ask.starts_with("You have used all 1 rounds"), "{ask}");
 }
+
+#[tokio::test]
+async fn reports_the_files_its_patches_change() {
+    let dir = crate::checkpoints::tests::temp_dir("subagent-patch");
+    std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+    let mut job = job(PermissionMode::Bypass);
+    job.workdir = dir.clone();
+    let http = reqwest::Client::new();
+    let auth =
+        crate::auth::AuthStore::in_memory(http.clone(), crate::auth::tokens_for_tests("acct"));
+    let client = CodexClient::with_base_url(http, auth, "http://127.0.0.1:9");
+    let call = Call {
+        call_id: "s1".into(),
+        name: crate::tools::patch::NAME.into(),
+        arguments: "*** Begin Patch\n*** Update File: a.txt\n@@\n-one\n+two\n*** End Patch".into(),
+        custom: true,
+    };
+    let patches = std::sync::Mutex::new(Vec::new());
+    call.run(&client, &job, &|update| {
+        if let Update::Patch { call_id, changes } = update {
+            patches.lock().unwrap().push((call_id, changes));
+        }
+    })
+    .await;
+    let patches = patches.into_inner().unwrap();
+    assert_eq!(patches.len(), 1);
+    let (call_id, changes) = &patches[0];
+    assert_eq!(call_id, "s1");
+    assert_eq!(changes.len(), 1);
+    assert_eq!(
+        changes[0].before,
+        crate::checkpoints::FileState::Contents(b"one\n".to_vec())
+    );
+    assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "two\n");
+    std::fs::remove_dir_all(dir).unwrap();
+}

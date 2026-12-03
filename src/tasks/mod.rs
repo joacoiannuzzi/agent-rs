@@ -64,6 +64,9 @@ pub struct Task {
     /// The `spawn_agent` call waiting for this sub-agent's report, if it was
     /// not started in the background.
     pub call_id: Option<String>,
+    /// The `spawn_agent` call that started this sub-agent, waiting or not;
+    /// its patches are recorded under it for undo.
+    pub spawned_by: Option<String>,
     /// Hidden from the task list by the user.
     pub dismissed: bool,
     /// A command running in a terminal, which takes input (`tty`).
@@ -177,6 +180,7 @@ impl Tasks {
             ended: None,
             reported: call_id.is_some(),
             call_id,
+            spawned_by: None,
             dismissed: false,
             interactive: false,
             input_allowed: false,

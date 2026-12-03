@@ -117,11 +117,28 @@ pub struct Edit {
 /// The files one `apply_patch` call changed.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Record {
-    /// The tool call that applied the patch.
+    /// The tool call that applied the patch. A sub-agent's patch is named
+    /// `<spawn_agent call id>/<its own call id>`.
     pub call_id: String,
+    /// For a sub-agent's patch: the chat's `spawn_agent` call that started
+    /// the sub-agent, so the patch counts toward that call's turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
     /// Unix seconds.
     pub applied_at: u64,
     pub edits: Vec<Edit>,
+}
+
+impl Record {
+    /// Whether it is one of `ids`' patches: applied by one of those calls, or
+    /// by a sub-agent one of them started.
+    pub fn is_from(&self, ids: &HashSet<&str>) -> bool {
+        ids.contains(self.call_id.as_str())
+            || self
+                .owner
+                .as_deref()
+                .is_some_and(|owner| ids.contains(owner))
+    }
 }
 
 /// One chat's checkpoints: every applied patch, oldest first.
@@ -157,7 +174,7 @@ impl History {
         let edits: Vec<&Edit> = self
             .records
             .iter()
-            .filter(|r| ids.contains(r.call_id.as_str()))
+            .filter(|r| r.is_from(&ids))
             .flat_map(|r| &r.edits)
             .collect();
         let reverted = edits.iter().filter(|e| e.reverted).count();
@@ -177,7 +194,7 @@ impl History {
         let edits = self
             .records
             .iter()
-            .filter(|r| ids.contains(r.call_id.as_str()))
+            .filter(|r| r.is_from(&ids))
             .flat_map(|r| &r.edits);
         net(edits)
     }
@@ -289,11 +306,13 @@ pub(crate) mod tests {
             records: vec![
                 Record {
                     call_id: "c1".into(),
+                    owner: None,
                     applied_at: 1,
                     edits: vec![edit("/p/a.txt", blob("a0"), blob("a1"))],
                 },
                 Record {
                     call_id: "c2".into(),
+                    owner: None,
                     applied_at: 2,
                     edits: vec![moved, edit("/p/a.txt", blob("a1"), Stored::Missing)],
                 },
@@ -348,5 +367,26 @@ pub(crate) mod tests {
         assert_eq!(h.reverted(["c2"]), Some(Reverted::Some));
         h.records[1].edits[1].reverted = true;
         assert_eq!(h.reverted(["c2"]), Some(Reverted::All));
+    }
+
+    #[test]
+    fn a_sub_agents_patches_count_toward_the_call_that_started_it() {
+        let mut h = history();
+        h.records.push(Record {
+            call_id: "spawn/s1".into(),
+            owner: Some("spawn".into()),
+            applied_at: 3,
+            edits: vec![edit("/p/c.txt", Stored::Missing, blob("c1"))],
+        });
+        // By the spawn_agent call's id, or by the patch's own.
+        for id in ["spawn", "spawn/s1"] {
+            let changes = h.net_changes([id]);
+            assert_eq!(changes.len(), 1, "{id}");
+            assert_eq!(changes[0].path, PathBuf::from("/p/c.txt"));
+        }
+        assert_eq!(h.reverted(["c1", "spawn"]), Some(Reverted::None));
+        assert_eq!(h.net_changes(["c1", "spawn"]).len(), 2);
+        let plan = RevertPlan::new(&h, &["spawn"], RevertScope::Turn).unwrap();
+        assert_eq!(plan.steps.len(), 1);
     }
 }

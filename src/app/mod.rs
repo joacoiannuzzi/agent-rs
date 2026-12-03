@@ -239,6 +239,11 @@ impl AgentApp {
             BackendEvent::TaskActivity { task_id, activity } => {
                 self.on_task_activity(&task_id, activity)
             }
+            BackendEvent::TaskPatch {
+                task_id,
+                call_id,
+                changes,
+            } => self.record_task_patch(&task_id, &call_id, &changes),
             BackendEvent::TaskFinished { task_id, outcome } => {
                 self.on_task_finished(&task_id, outcome)
             }

@@ -46,9 +46,9 @@ impl RevertPlan {
     pub fn new(history: &History, call_ids: &[&str], scope: RevertScope) -> Option<Self> {
         let ids: HashSet<&str> = call_ids.iter().copied().collect();
         let records = &history.records;
-        let start = records.iter().position(|r| {
-            ids.contains(r.call_id.as_str()) && r.edits.iter().any(|e| !e.reverted)
-        })?;
+        let start = records
+            .iter()
+            .position(|r| r.is_from(&ids) && r.edits.iter().any(|e| !e.reverted))?;
         // Edits still in place from the turn on, with their indices.
         let live: Vec<(usize, usize)> = (start..records.len())
             .flat_map(|ri| (0..records[ri].edits.len()).map(move |ei| (ri, ei)))
@@ -59,7 +59,7 @@ impl RevertPlan {
         let mut paths: Vec<PathBuf> = Vec::new();
         for at in &live {
             let in_scope = match scope {
-                RevertScope::Turn => ids.contains(records[at.0].call_id.as_str()),
+                RevertScope::Turn => records[at.0].is_from(&ids),
                 RevertScope::Everything => true,
             };
             let followed = edit(at)
@@ -195,7 +195,7 @@ mod tests {
             self.calls += 1;
             let call_id = format!("call_{}", self.calls);
             self.store
-                .record("chat", &mut self.history, &call_id, &output.changes)
+                .record("chat", &mut self.history, &call_id, None, &output.changes)
                 .unwrap();
             call_id
         }
