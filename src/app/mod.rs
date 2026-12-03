@@ -5,6 +5,8 @@ mod agent;
 mod state;
 mod theme;
 mod views;
+#[cfg(target_os = "macos")]
+mod window_buttons;
 
 use std::path::PathBuf;
 
@@ -343,7 +345,11 @@ fn theme_preference(theme: Option<egui::Theme>) -> egui::ThemePreference {
 }
 
 impl eframe::App for AgentApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        #[cfg(target_os = "macos")]
+        window_buttons::center(ui.ctx(), frame, theme::BAR_HEIGHT);
+        #[cfg(not(target_os = "macos"))]
+        let _ = frame;
         for event in self.backend.poll() {
             self.handle_event(event);
         }

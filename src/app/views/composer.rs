@@ -26,9 +26,12 @@ pub fn show(
     let input_id = egui::Id::unique("composer_input");
 
     // Enter sends; Shift+Enter falls through to the text edit as a newline.
+    // `consume_key` ignores extra Shift, so Shift is checked here first.
     let has_focus = ui.memory(|m| m.has_focus(input_id));
-    let enter =
-        has_focus && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+    let enter = has_focus
+        && ui.input_mut(|i| {
+            !i.modifiers.shift && i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
+        });
 
     centered_column(ui, |ui| {
         egui::Frame::new()
@@ -44,22 +47,23 @@ pub fn show(
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let button_size = 32.0;
+                    // Pad one line of text to the button's height, so the two line up.
+                    // (`TextEdit::margin` is ignored once a frame is set, so the frame carries it.)
+                    let row = ui.text_style_height(&egui::TextStyle::Body);
+                    let pad = ((button_size - row) / 2.0).max(0.0);
                     let edit = ui.add(
                         egui::TextEdit::multiline(&mut composer.text)
                             .id(input_id)
-                            .frame(egui::Frame::NONE)
+                            .frame(egui::Frame::NONE.inner_margin(Margin {
+                                left: 0,
+                                right: 0,
+                                top: pad.round() as i8,
+                                bottom: pad.round() as i8,
+                            }))
                             .desired_rows(1)
                             .hint_text(
                                 RichText::new("Message agent-rs").color(theme::muted(ui.visuals())),
                             )
-                            // One line is as tall as the button. The font's line box sits
-                            // high on its glyphs, so more room above centers the text.
-                            .margin(Margin {
-                                left: 0,
-                                right: 0,
-                                top: 9,
-                                bottom: 5,
-                            })
                             .desired_width(ui.available_width() - button_size - 8.0),
                     );
                     if composer.focus {

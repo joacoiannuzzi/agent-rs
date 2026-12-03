@@ -44,6 +44,10 @@ pub fn show(
         .auto_shrink(false)
         .stick_to_bottom(true)
         .show(ui, |ui| {
+            // Messages read a size up from the rest of the interface.
+            let styles = &mut ui.style_mut().text_styles;
+            styles.insert(egui::TextStyle::Body, FontId::proportional(16.0));
+            styles.insert(egui::TextStyle::Monospace, FontId::monospace(14.0));
             ui.add_space(16.0);
             centered_column(ui, |ui| {
                 if conversation.is_empty() {
@@ -310,7 +314,7 @@ fn tool_card(ui: &mut egui::Ui, key: Key<'_>, run: &ToolRun) -> Option<Action> {
                                 .show(ui, |ui| {
                                     ui.add(
                                         egui::Label::new(
-                                            RichText::new(&run.output).monospace().size(12.5),
+                                            RichText::new(&run.output).monospace().size(13.0),
                                         )
                                         .selectable(true)
                                         .wrap(),
@@ -386,7 +390,7 @@ fn patch_body(ui: &mut egui::Ui, key: Key<'_>, run: &ToolRun) {
 /// The patch text colored like a diff: additions green, removals red.
 fn diff_layout(ui: &egui::Ui, patch_text: &str) -> LayoutJob {
     let visuals = ui.visuals();
-    let font = FontId::monospace(12.5);
+    let font = FontId::monospace(13.0);
     let mut job = LayoutJob::default();
     for line in patch_text.lines() {
         let line = line.strip_suffix('\r').unwrap_or(line);
