@@ -3,8 +3,8 @@
 A desktop chat app for AI agents, written in Rust with [egui](https://github.com/emilk/egui).
 It signs in with your ChatGPT account (the same OAuth login the Codex CLI uses) and chats
 through the ChatGPT Codex backend. The model can run shell commands and edit files with
-patches (Codex's `apply_patch` format), which you approve one by one, read files, list
-directories, search file contents, and search the web.
+patches (Codex's `apply_patch` format), which you approve one by one, read files, look at
+images, list directories, search file contents, and search the web.
 
 ## Run
 
@@ -44,6 +44,9 @@ git config core.hooksPath .githooks
 
 Skip it for a single commit with `git commit --no-verify`.
 
+GitHub Actions runs the same script on pushes to `main` and on pull requests
+(`.github/workflows/check.yml`, on macOS so no extra system libraries are needed).
+
 ## Layout
 
 ```
@@ -54,6 +57,7 @@ src/
   attachment.rs      files and images attached to messages
   fs_util.rs         private atomic file writes
   settings.rs        saved preferences (model, effort; never credentials)
+  project_docs.rs    AGENTS.md / CLAUDE.md discovery, size limit, the prompt section
   auth/
     oauth.rs         PKCE login, loopback callback (shared with MCP sign-in), token exchange and refresh
     storage.rs       session file (0600, atomic writes)
@@ -73,28 +77,46 @@ src/
     sse.rs           server-sent events decoding
     models.rs        model list parsing
   mcp/
-    mod.rs           McpManager: servers, their status and tools, sign-in, calls
+    mod.rs           events from the runtime, timeouts, what the rest of the app uses
+    server.rs        one configured server: its status, tools and sign-in in progress
+    connect.rs       starting a connection: spawn or reach the server, handshake, hooks
+    manager/mod.rs   McpManager: the servers, reloading and syncing the config, quitting
+    manager/events.rs  applying events: servers starting and closing, tool lists, sign-ins
+    manager/sign_in.rs  signing in to and out of remote servers
+    manager/tools.rs the connected tools: function names, specs, the model's note, calls
     config.rs        mcp.json: the "mcpServers" config file, ${VAR} expansion
     edit.rs          writing mcp.json from settings, keeping what it doesn't cover
     client.rs        JSON-RPC (stdio or HTTP): initialize, tools/list, tools/call
-    http.rs          Streamable HTTP and the older HTTP+SSE transport, sessions
+    http/mod.rs      HTTP transport: delivering messages, headers and tokens, retries
+    http/streamable.rs  Streamable HTTP sessions: headers, restarts, the GET stream, ending
+    http/sse.rs      the older HTTP+SSE transport: its event stream and message endpoint
+    http/response.rs answers as JSON or event streams, error text
     oauth.rs         discovery (RFC 9728, 8414), client registration (7591), tokens
     signin.rs        signing in to a remote server in the browser
     auth.rs          mcp-auth.json: per-server clients and tokens, refreshing
     names.rs         mcp__<server>__<tool> function names
     output.rs        tool results as text for the model and the chat
+    shared.rs        the connected tools, copied for a sub-agent to call
   tools/
     shell.rs         exec_command: runs a command in your login shell
     patch.rs         apply_patch: parses and applies Codex-format patches
     files.rs         read_files, list_dir, grep_files: read-only, no approval
+    image.rs         view_image: shows the model an image file, no approval
     plan.rs          update_plan: the model's task checklist
     ask.rs           ask_user: a question with options to pick from
     ui.rs            tools the app answers itself (plan, ask): no approval
     terminal.rs      exec_command with tty: commands in a pseudo-terminal, plain-text output
     tasks.rs         spawn_agent, task_output, stop_task, write_stdin: background work
+  checkpoints/
+    mod.rs           files before and after each applied patch, per chat
+    store.rs         checkpoints/<chat id>/: index.json and content blobs (0600)
+    revert.rs        putting a turn's files back, conflict checks
+    diff.rs          line diff (Myers), unified hunks, per-file diffs
   tasks/
     mod.rs           background tasks: status, unread output, news for the model
-    agent.rs         sub-agents: their own model loop, calls checked by the approval mode
+    agent.rs         sub-agents: their own model loop, rounds, the final report
+    agent/calls.rs   running a sub-agent's tool calls, checked by the approval mode
+    agent/extras.rs  MCP tools and load_skill for sub-agents
   skills/
     mod.rs           finding skill folders (SKILL.md), project over user
     frontmatter.rs   forgiving SKILL.md frontmatter reader
@@ -103,13 +125,19 @@ src/
   permissions/
     mod.rs           permission modes (Ask, Auto, Bypass), calls to check
     lex.rs           small shell lexer for the rules
-    rules.rs         Auto mode's local rules: read-only commands, risky patterns
+    rules/mod.rs     Auto mode's local rules: checking a command or patch
+    rules/read_only.rs  commands that only read: inspection tools, read-only git
+    rules/danger.rs  risky patterns that always ask: sudo, broad rm, force-push, …
+    rules/places.rs  where paths point: inside the chat folder, broad, credentials files
+    rules/words.rs   a command's words: past wrappers, git subcommands, options
+    saved.rs         saved "always allow" rules per project folder: exact, prefix, MCP tool
     classifier.rs    Auto mode's model check: prompt, model choice, answer parsing
   app/
     mod.rs           AgentApp: state, events, actions
     agent.rs         agent loop: model rounds, tool approval, results
     agent/auto.rs    Auto mode in the loop: rules, classifier requests, results
     agent/tasks.rs   background commands and sub-agents in the loop, task news turns
+    agent/saved.rs   saving project rules from approval cards, running calls they cover
     mcp.rs           MCP events, adding/editing/removing servers, sign-in, the config file
     mcp_form.rs      the add/edit server dialog's fields and checks
     settings_ui.rs   settings window, text size, export/import, notifications
@@ -121,12 +149,16 @@ src/
     git_info.rs      git branch, changes and last commit of the chat's folder, off the UI thread
     composer_state.rs  prompt history, attachments, Esc to stop
     transcript.rs    edit, regenerate and branch
+    checkpoints.rs   recording patches, reverting and rewinding turns, opening diffs
     ui_tools.rs      pinned plan, answering questions, 1–4 shortcuts
     skills.rs        skill scans off the UI thread, on/off, load_skill runs
+    project_docs.rs  project instructions read off the UI thread, per folder
     action.rs        actions views emit
     state.rs         login, models, composer state
     theme.rs         colors, fonts, spacing
-    views/           login, header, sidebar, chat (+ chat/: find, buttons, time),
+    views/           login, header, sidebar, chat (+ chat/: find, buttons, time,
+                     changes: review and revert on turns), diff (review and
+                     revert dialogs),
                      composer (+ skill_picker: the / menu), attachments,
                      context meter and panel, settings (+ skills_settings,
                      mcp_settings, mcp_dialog),
@@ -144,7 +176,8 @@ for its own approval, and the next round starts once all of them have a result.
 Each command shows up in the chat with **Run** and **Deny** buttons; nothing runs until you
 click Run. ⌘Enter (Ctrl+Enter) runs, and Escape denies, the first command waiting.
 **Always allow** runs a command and, for the rest of that chat, runs the exact same command
-in the same folder without asking (patches always ask). The approval menu next to the
+in the same folder without asking (patches always ask); the menu next to it saves a rule for
+the project instead (see [Always allow in a project](#always-allow-in-a-project)). The approval menu next to the
 message box (**Ask before commands**) switches to Auto or Bypass mode; Bypass asks for a
 confirmation first. In Bypass mode, commands run as soon as the model asks, are marked
 *auto-approved*, and the model is told approval is off. The mode lasts until you change it
@@ -152,8 +185,33 @@ or quit; it is never saved, so every launch starts by asking. See
 [Auto mode](#auto-mode) for the middle ground. Commands run in your login shell (`$SHELL -lc`), from the chat's folder unless
 the model picks another `workdir`, with no stdin and a 120-second timeout (the model may ask
 for up to 10 minutes). Their output shows in the chat as it arrives. The model sees up to 16 KB of output; longer output keeps its start
-and end. A turn stops after 50 rounds of tool calls. **Stop** ends the turn and kills any
-running command.
+and end. After 50 rounds of tool calls in a row a turn pauses, so it never runs on without
+you: **Continue** under the reply lets it go on for another 50 rounds (or just send a
+message). **Stop** ends the turn and kills any running command.
+
+## Undo and diffs
+
+Before a patch is applied, the app keeps a copy of every file it touches (or notes that it
+didn't exist) and of what the patch left there, saved per chat in
+`<data dir>/agent-rs/checkpoints/<chat id>/` (readable only by you, deleted with the chat).
+Files over 1 MB aren't copied, so changes to them can't be reverted or shown.
+
+A message whose turn changed files gets two more buttons on hover:
+
+- **Review changes** opens a diff of everything the turn's patches changed, file by file,
+  with unchanged stretches folded away and **Copy diff** for a unified diff. Clicking a file
+  in the info panel's **Files changed** list shows its changes over the whole chat, and an
+  applied patch's card has **Review changes** for just that patch.
+- **Revert changes** puts the files the turn changed back the way they were before it. That
+  also undoes later turns' changes to those files (and follows a file a later patch moved),
+  so reverting an older turn rewinds those files to that point. The confirmation lists the
+  files, and warns about any that changed since the agent wrote them, by you or a command,
+  since reverting overwrites those edits. **Also rewind the chat** reverts every file
+  changed from that message on, removes the message and everything after it, and puts the
+  message back in the message box. Reverted turns are marked in the transcript.
+
+Only `apply_patch` is tracked: files changed by shell commands (or by sub-agents) are not
+recorded and stay as they are when you revert. A branched chat starts without file history.
 
 ## Background tasks and sub-agents
 
@@ -182,17 +240,25 @@ running one yourself: expand it in the task list for a line that sends text and 
 **^C** and **^D** buttons.
 
 `spawn_agent` hands a self-contained task to a sub-agent: a model loop of its own, with a
-fresh context, the same model and effort, and the chat's folder. The model can start several
-in one round to work side by side. A sub-agent reads files and searches the web freely; it
-can run commands and apply patches only when they would run without asking, since it can't
-ask you: never in Ask mode, what the rules or the safety check allow in Auto mode, anything
-in Bypass mode, plus commands the chat always allows. The mode is checked at each call, so
-switching modes reaches running sub-agents. By default the call waits for the sub-agent's
-report (its card shows the log as it works); with `run_in_background: true` it returns at
-once.
+fresh context and the chat's folder. The model can start several in one round to work side
+by side. It runs on the chat's model and effort unless the call picks another `model` (one of
+those in the model menu, listed in the tool's definition) and `effort` (one that model takes);
+an unknown one gets an error back listing the valid ones. The tool's description steers the
+model toward a smaller, faster model for simple lookups and summaries, and the chat's model
+for work that needs careful reasoning. A sub-agent reads files, searches the web and loads
+skills (`load_skill`) freely. It can run commands, apply patches and call MCP tools only when
+they would run without asking, since it can't ask you: never in Ask mode, what the rules or
+the safety check allow in Auto mode, anything in Bypass mode, plus commands and MCP tools the
+chat always allows or a saved project rule covers, and MCP tools their server marks as read-only. Anything else is refused,
+and the sub-agent is told why. The mode is checked at each call, so switching modes reaches
+running sub-agents; the MCP tools are those connected when it started. A sub-agent gets 40
+rounds of tool calls (`max_rounds` raises that, up to 100); when they run out it is asked for
+a report of what it got done, which comes back marked as possibly unfinished. By default the
+call waits for the sub-agent's report (its card shows the log as it works); with
+`run_in_background: true` it returns at once.
 
-The open chat's tasks are listed above the message box: what each one is, how long it has
-run (and a sub-agent's current step), or how it ended. Click one for its output, log and
+The open chat's tasks are listed above the message box: what each one is (with a
+sub-agent's model), how long it has run (and a sub-agent's current step), or how it ended. Click one for its output, log and
 report; **Stop** ends it, × hides an ended one. When a background task ends, the model is
 told in a `<task-notification>` message (shown in the chat as a folded *Background task
 update* line). If no reply is in progress it gets a turn right away to act on it, even in a
@@ -304,6 +370,40 @@ Allowed calls run marked *auto-approved*, with the reason on the card; the rest 
 you with the reason shown. Checks count against your ChatGPT plan's usage like chat
 messages. The model is told that some calls run without you seeing them first.
 
+## Always allow in a project
+
+**Always allow** lasts for one chat. To keep a rule, open the small menu next to it on a
+command or MCP tool card: the call runs now and, from then on, without asking in that
+project folder, in every chat and after relaunching. For a command you can pick **this exact
+command** or **commands starting with** its first word or two (`cargo test`, `cargo`); for
+an MCP tool, **this tool** here or **in every folder**. Patches and typing into commands are
+never saved. A prefix rule matches whole words of a single simple command, so `cargo test`
+covers `cargo test --lib` but not `cargo testing`, and never a line with `;`, `&&`, `||`,
+`&`, pipes, redirects, subshells, `$(…)`, backticks or `$VAR`. Prefixes aren't offered for
+shells, interpreters and wrappers (`bash`, `python`, `env`, `xargs`, `sudo`, `npx`…), which
+would run anything. The risky patterns of [Auto mode](#auto-mode) win over a prefix: a `git`
+rule never runs `git push --force`. An exact command is what you approved word for word, so
+it runs as saved.
+
+Saved rules apply in Ask and Auto mode before any Auto-mode check, to commands run in the
+folder or a folder inside it (symlinks resolved), and their cards say which rule ran them.
+Sub-agents may run commands they cover. Settings → Chats lists them by folder, with
+**Remove** buttons; the conversation info panel lists the ones that apply to the open chat,
+marked *saved*. They live in `<config dir>/agent-rs/permissions.json`
+(`~/Library/Application Support/agent-rs/permissions.json` on macOS), never in your project:
+
+```json
+{
+  "everywhere": [{ "kind": "tool", "function": "mcp__docs__search" }],
+  "folders": {
+    "/Users/me/dev/app": [
+      { "kind": "command", "command": "make check" },
+      { "kind": "prefix", "prefix": "cargo test" }
+    ]
+  }
+}
+```
+
 ## Folders
 
 Each chat works in a folder, shown at the top right. Click it to choose another folder,
@@ -321,6 +421,16 @@ skip hidden directories, `.git`, `node_modules` and `target`. Relative paths sta
 chat's folder. Note that the model can read any file your user account can,
 and what it reads is sent to the model.
 
+`view_image` lets the model look at an image file (a screenshot it took, an image it
+generated, a rendered page), like the Codex CLI's tool of the same name. It reads PNG,
+JPEG, GIF and WebP files up to 20 MB, also without asking, and sub-agents have it too.
+Images over 2048 pixels on a side are scaled down; GIFs are sent as still PNGs, and
+images still over 6 MB as JPEG. The image goes to the model inside the call's
+`function_call_output` (whose `output` the Responses API takes as text and image parts),
+and its card in the chat shows a thumbnail (click it for the full size). The image is
+saved with the chat and sent again with each round, like an attached one, until
+compacting replaces the message that holds it; the summary keeps only the call's text.
+
 ## Skills
 
 Skills are folders with a `SKILL.md` (YAML frontmatter with a `name` and `description`,
@@ -334,6 +444,21 @@ start of a message to pick a skill: `/name rest of message` sends the skill's in
 with the message, shown as a **Skill** chip. **Settings → Skills** lists what was found,
 turns skills on or off, shows folders that couldn't be read, and looks again with
 **Refresh**; skills are also looked for again when the chat's folder changes.
+
+## Project instructions
+
+Like the Codex CLI and Claude Code, agent-rs sends `AGENTS.md` and `CLAUDE.md` files to the
+model with the system prompt, in a section that names each file. Your own come first
+(`~/.codex/AGENTS.md`, then `~/.claude/CLAUDE.md`), then the project's: from the git root
+(the nearest folder above the chat's folder holding `.git`; outside a repository, the
+chat's folder alone) down to the chat's folder, taking `AGENTS.override.md`, else
+`AGENTS.md`, else `CLAUDE.md` in each. Your home folder never counts as a project, so
+chats working there don't pick up files that happen to sit in it. They are read off the UI thread, again every few
+seconds while a chat in that folder is open, and sub-agents get them too. All of them
+together are capped at 32 KiB; a file that doesn't fit is cut or left out, and the model
+is told. The **Environment** section of the info panel lists them (click to open one), the
+context panel counts them as **Project instructions**, and **Use AGENTS.md / CLAUDE.md** in
+Settings → Chats turns them off.
 
 ## Session
 
@@ -375,14 +500,21 @@ the chat, in flat sections of icon rows:
 
 - **Session**: the chat, how its turn is going, and the model, reasoning effort and
   approval mode, each a menu to change it; tiles for the input, output and requests used.
+  Once a reply has come back, **5-hour limit** and **Weekly limit** rows show how much of
+  the ChatGPT plan's usage windows is used, with a bar and when each resets (amber at 75%,
+  red at 90%). The backend reports them in `x-codex-primary-*` / `x-codex-secondary-*`
+  response headers, as the Codex CLI reads them; they are kept for this run only. At 90%
+  a warning also shows in the header, and running out gives a plain message with the
+  reset time.
 - **Context**: how full the window is, as a bar split by what fills it with a color legend
   (system prompt, tool definitions, your messages, replies, tool calls and results…), with
   **Compact** and **Details**.
 - **Background tasks** (output, reports, **Stop**) and the **Plan**, when there are any.
 - **Environment**: the folder (a menu to reveal it, copy its path, change it or use it for
-  new chats), its git branch, uncommitted changes and last commit, and the system.
-- **Activity**: tool calls by kind, the files patches changed and the latest calls (click
-  one to scroll to it).
+  new chats), its git branch, uncommitted changes and last commit, the system, and the
+  project instructions files sent to the model.
+- **Activity**: tool calls by kind, the files patches changed (click one for its diff) and
+  the latest calls (click one to scroll to it).
 - **MCP servers** (click one to reconnect, turn it off or edit it), **Skills** and
   always-allowed commands.
 
@@ -398,7 +530,7 @@ reply; it turns amber at 75% and red at 90%. The window comes from the model lis
 per-model fallback in `codex/models.rs`.
 
 Click the ring for the **Context** panel: what fills the window, measured on the request the
-next round would send (system prompt and environment, tool definitions, your messages,
+next round would send (system prompt and environment, project instructions, tool definitions, your messages,
 attachments, replies, reasoning sent back, tool calls and results, the summary). Counts are
 estimates from text length (images at a fixed 765 tokens), scaled to match the tokens the
 last reply reported. It lists the largest items (**Show** scrolls the chat to one) and

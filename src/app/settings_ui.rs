@@ -115,6 +115,7 @@ impl AgentApp {
                     disabled: &self.settings.disabled_skills,
                 },
                 mcp: self.backend.mcp(),
+                saved_rules: &self.saved_rules,
             };
             actions.extend(views::settings::show(ctx, &mut self.settings_ui, props));
         }
@@ -264,6 +265,7 @@ impl AgentApp {
         let summary = match &reply.status {
             Status::Done => "Reply finished",
             Status::Incomplete(_) => "Reply ended early",
+            Status::RoundLimit(_) => "Reply paused: click Continue to let it go on",
             Status::Failed(_) => "Reply failed",
             // Stopped by the user, or still going.
             Status::Stopped | Status::Streaming => return None,

@@ -5,6 +5,7 @@ pub mod chat_dialog;
 pub mod composer;
 pub mod context_meter;
 pub mod context_panel;
+pub mod diff;
 pub mod header;
 pub mod inspector;
 pub mod login;

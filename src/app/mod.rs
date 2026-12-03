@@ -2,6 +2,7 @@
 
 mod action;
 mod agent;
+mod checkpoints;
 mod composer_state;
 mod context;
 mod context_analysis;
@@ -10,6 +11,7 @@ mod hint;
 mod inspector;
 mod mcp;
 mod mcp_form;
+mod project_docs;
 mod settings_ui;
 mod skills;
 mod state;
@@ -62,6 +64,8 @@ pub struct AgentApp {
     permission_mode: PermissionMode,
     /// The same, shared with running sub-agents.
     shared_mode: crate::tasks::agent::SharedMode,
+    /// Commands and MCP tools always allowed in project folders, kept between launches.
+    saved_rules: crate::permissions::saved::SavedRules,
     /// Background commands and sub-agents started since launch.
     tasks: crate::tasks::Tasks,
     /// `task_output` calls waiting for a task to end.
@@ -91,8 +95,13 @@ pub struct AgentApp {
     hint: hint::HintState,
     /// Skills found for the open chat's folder.
     skills: skills::SkillsState,
+    project_docs: project_docs::ProjectDocsState,
     /// Git details of the open chat's folder, refreshed in the background.
     git: git_info::GitWatcher,
+    /// The ChatGPT plan's usage limits from the latest response. Not saved.
+    rate_limits: Option<crate::codex::RateLimits>,
+    /// What the agent's patches changed, for review and undo.
+    checkpoints: checkpoints::CheckpointsState,
 }
 
 impl AgentApp {
@@ -106,6 +115,7 @@ impl AgentApp {
             backend.fetch_models();
         }
         let (chats, errors) = Chats::load(ChatStore::open_default());
+        let (saved_rules, rules_error) = crate::permissions::saved::SavedRules::load_default();
         Self {
             backend,
             settings,
@@ -117,6 +127,7 @@ impl AgentApp {
             streaming: None,
             rounds: 0,
             permission_mode: PermissionMode::Ask,
+            saved_rules,
             shared_mode: Arc::new(RwLock::new(PermissionMode::Ask)),
             tasks: Default::default(),
             task_waits: Vec::new(),
@@ -128,7 +139,9 @@ impl AgentApp {
             workdir: dirs::home_dir().unwrap_or_else(|| PathBuf::from(".")),
             new_chat_workdir: None,
             blank: Conversation::default(),
-            notice: (!errors.is_empty()).then(|| errors.join("\n")),
+            notice: (!errors.is_empty())
+                .then(|| errors.join("\n"))
+                .or(rules_error),
             composer: Composer {
                 focus: true,
                 ..Composer::default()
@@ -139,7 +152,10 @@ impl AgentApp {
             transcript: Default::default(),
             hint: Default::default(),
             skills: skills::SkillsState::new(cc.egui_ctx.clone()),
+            project_docs: project_docs::ProjectDocsState::new(cc.egui_ctx.clone()),
             git: git_info::GitWatcher::new(cc.egui_ctx.clone()),
+            rate_limits: None,
+            checkpoints: checkpoints::CheckpointsState::new(),
         }
     }
 
@@ -233,6 +249,7 @@ impl AgentApp {
                 call_id,
                 result,
             } => self.on_reviewed(id, &call_id, result),
+            BackendEvent::Limits(limits) => self.rate_limits = Some(limits),
         }
     }
 
@@ -302,6 +319,7 @@ impl AgentApp {
                 if let Err(e) = self.chats.delete(&id) {
                     self.notice = Some(e);
                 }
+                self.forget_checkpoints(&id);
             }
             Action::ToggleSidebar => self.settings.sidebar_open = !self.settings.sidebar_open,
             Action::ToggleInspector => {
@@ -365,17 +383,21 @@ impl AgentApp {
             Action::RevealWorkdir(dir) => self.reveal_workdir(&dir),
             Action::AlwaysAllowTool(call_id) => self.always_allow_tool(&call_id),
             Action::ClearAllowedCommands => self.clear_allowed_commands(),
+            Action::SavedRule(change) => self.on_rule_action(change),
             Action::SendWithAttachments(text, files) => self.send_with_attachments(text, files),
             Action::PickAttachments => self.pick_attachments(),
             Action::EditMessage { index, text } => self.edit_message(index, text),
             Action::Regenerate(index) => self.regenerate(index),
+            Action::ContinueTurn => self.continue_turn(),
             Action::BranchFrom(index) => self.branch_from(index),
+            Action::Checkpoint(action) => self.apply_checkpoint(action),
             Action::AnswerQuestion { call_id, answer } => self.answer_question(&call_id, &answer),
             Action::DismissPlan(id) => self.dismiss_plan(&id),
             Action::StopTask(id) => self.stop_task_by_user(&id),
             Action::DismissTask(id) => self.tasks.dismiss(&id),
             Action::SendTaskInput(id, text) => self.send_task_input_by_user(&id, &text),
             Action::RefreshSkills => self.refresh_skills(),
+            Action::SetProjectInstructions(on) => self.set_project_instructions(on),
             Action::SetSkillEnabled(name, on) => self.set_skill_enabled(name, on),
         }
     }
@@ -401,6 +423,7 @@ impl AgentApp {
             || self.settings_ui.open
             || self.settings_ui.alert.is_some()
             || self.settings_ui.mcp_dialog.is_some()
+            || self.checkpoints.dialog_open()
     }
 
     fn is_current_streaming(&self) -> bool {
@@ -420,6 +443,7 @@ impl AgentApp {
         self.backend.sign_out();
         self.account = None;
         self.models = ModelsState::Loading;
+        self.rate_limits = None;
         self.login = LoginState::Idle { error };
     }
 
@@ -481,6 +505,7 @@ impl AgentApp {
                         settings: &self.settings,
                     },
                     mcp_sign_in: self.backend.mcp().needing_sign_in(),
+                    limits: self.rate_limits.as_ref(),
                 };
                 actions.extend(views::header::show(ui, props));
             });
@@ -501,6 +526,7 @@ impl AgentApp {
 
         self.share_context_meter(ui.ctx());
         self.dismiss_hint_if_typed();
+        self.transcript.changes = self.turn_changes();
         egui::Panel::bottom("composer")
             .frame(egui::Frame::new().fill(palette.panel).inner_margin(Margin {
                 left: 16,
@@ -585,6 +611,7 @@ impl eframe::App for AgentApp {
             self.handle_event(event);
         }
         self.poll_skills();
+        self.poll_project_docs();
         self.notify_changes(ui.ctx(), attention);
         let preference = theme_preference(self.settings.theme);
         if ui.ctx().options(|o| o.theme_preference) != preference {
@@ -601,6 +628,7 @@ impl eframe::App for AgentApp {
                 if let Some(dialog) = &mut self.chat_dialog {
                     actions.extend(views::chat_dialog::show(ui.ctx(), dialog));
                 }
+                actions.extend(self.checkpoint_dialogs(ui.ctx()));
                 if let Some(attachment) = &self.preview
                     && views::preview::show(ui.ctx(), attachment)
                 {

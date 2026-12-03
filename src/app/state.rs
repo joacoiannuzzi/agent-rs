@@ -22,6 +22,14 @@ pub enum ModelsState {
 }
 
 impl ModelsState {
+    /// The models offered, once loaded.
+    pub fn list(&self) -> &[ModelInfo] {
+        match self {
+            ModelsState::Ready(models) => models,
+            _ => &[],
+        }
+    }
+
     pub fn find(&self, slug: &str) -> Option<&ModelInfo> {
         match self {
             ModelsState::Ready(models) => models.iter().find(|m| m.slug == slug),

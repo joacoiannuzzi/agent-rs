@@ -10,15 +10,19 @@ use egui_kittest::kittest::Queryable;
 
 use super::{InspectorProps, show};
 use crate::app::action::Action;
+use crate::app::checkpoints::CheckpointAction;
 use crate::app::context_analysis::{Analysis, Category, Item};
 use crate::app::git_info::{Changes, Commit, GitInfo};
 use crate::app::theme;
 use crate::app::views::context_meter::ContextMeter;
 use crate::chats::{AllowedCommand, Chat};
-use crate::codex::{ModelInfo, Usage};
+use crate::codex::limits::{self, LimitWindow};
+use crate::codex::{ModelInfo, RateLimits, Usage};
 use crate::conversation::{Conversation, Part, Status, ToolKind, ToolRun, ToolState};
 use crate::mcp::{Server, ServerStatus};
 use crate::permissions::PermissionMode;
+use crate::permissions::saved::{Rule, Scope};
+use crate::project_docs::{DocFile, Scope as DocScope};
 use crate::skills::{Skill, Source};
 use crate::tasks::{TaskKind, TaskStatus, Tasks};
 use crate::tools::plan::{Plan, PlanStep, StepStatus};
@@ -42,6 +46,9 @@ struct Fixture {
     servers: Vec<Server>,
     skills: Vec<Skill>,
     git: Option<GitInfo>,
+    project_docs: Vec<DocFile>,
+    limits: Option<RateLimits>,
+    saved_rules: Vec<(Scope, Rule)>,
     dark: bool,
     actions: Vec<Action>,
 }
@@ -68,6 +75,9 @@ impl Fixture {
             servers: Vec::new(),
             skills: Vec::new(),
             git: None,
+            project_docs: Vec::new(),
+            limits: None,
+            saved_rules: Vec::new(),
             dark: false,
             actions: Vec::new(),
         }
@@ -167,6 +177,13 @@ impl Fixture {
             mcp_servers: &self.servers,
             skills: self.skills.iter().collect(),
             git: self.git.as_ref(),
+            project_docs: Some(&self.project_docs),
+            limits: self.limits.as_ref(),
+            saved_rules: self
+                .saved_rules
+                .iter()
+                .map(|(scope, rule)| (scope.clone(), rule))
+                .collect(),
         }
     }
 }
@@ -199,6 +216,7 @@ fn tool(kind: ToolKind, command: &str, arguments: &str) -> Part {
         auto_approved: false,
         auto_check: Default::default(),
         task: None,
+        image: None,
     })
 }
 
@@ -258,6 +276,55 @@ fn chat_shows_its_title_status_and_usage() {
     assert!(shows(&harness, "Input: 12k"));
     assert!(shows(&harness, "Output: 800"));
     assert!(shows(&harness, "Requests: 2"));
+}
+
+#[test]
+fn usage_limits_show_once_reported() {
+    let harness = Fixture::new().harness();
+    assert!(!has(&harness, "5-hour limit"));
+    assert!(!has(&harness, "Weekly limit"));
+
+    let now = limits::now();
+    let mut fixture = Fixture::with_chat();
+    fixture.limits = Some(RateLimits {
+        primary: Some(LimitWindow {
+            used_percent: 42.4,
+            window_minutes: Some(300),
+            // A little over 2h 14m, so a slow test still reads the same.
+            resets_at: Some(now + 2 * 3600 + 14 * 60 + 40),
+        }),
+        secondary: Some(LimitWindow {
+            used_percent: 93.0,
+            window_minutes: Some(10_080),
+            resets_at: Some(now + 3 * 86_400 + 4 * 3600 + 1800),
+        }),
+    });
+    let harness = fixture.harness();
+    assert_eq!(
+        harness.get_by_label("5-hour limit").value().as_deref(),
+        Some("42% · resets in 2h 14m")
+    );
+    assert_eq!(
+        harness.get_by_label("Weekly limit").value().as_deref(),
+        Some("93% · resets in 3d 4h")
+    );
+
+    // A window that has reset since the last reply no longer shows its old figure.
+    let mut fixture = Fixture::new();
+    fixture.limits = Some(RateLimits {
+        primary: Some(LimitWindow {
+            used_percent: 80.0,
+            window_minutes: Some(300),
+            resets_at: Some(now - 60),
+        }),
+        secondary: None,
+    });
+    let harness = fixture.harness();
+    assert_eq!(
+        harness.get_by_label("5-hour limit").value().as_deref(),
+        Some("Reset")
+    );
+    assert!(!has(&harness, "Weekly limit"));
 }
 
 #[test]
@@ -465,7 +532,7 @@ fn plan_lists_its_steps() {
 // Activity
 
 #[test]
-fn activity_rows_jump_to_their_message() {
+fn activity_rows_review_files_and_jump_to_their_message() {
     let mut harness = Fixture::with_chat().harness();
     assert!(shows(&harness, "Commands · 1"));
     assert!(shows(&harness, "File edits · 1"));
@@ -473,7 +540,8 @@ fn activity_rows_jump_to_their_message() {
     click(&mut harness, "main.rs");
     assert!(matches!(
         take(&mut harness).as_slice(),
-        [Action::ShowMessage(1)]
+        [Action::Checkpoint(CheckpointAction::ReviewFile { path, message: 1 })]
+            if path == "src/main.rs"
     ));
     click(&mut harness, "$ cargo build");
     assert!(matches!(
@@ -660,6 +728,32 @@ fn always_allowed_lists_and_clears() {
         take(&mut harness).as_slice(),
         [Action::ClearAllowedCommands]
     ));
+}
+
+#[test]
+fn always_allowed_marks_saved_rules() {
+    let mut fixture = Fixture::new();
+    fixture.saved_rules = vec![
+        (
+            Scope::Folder(PathBuf::from("/Users/someone/dev/project")),
+            Rule::Prefix {
+                prefix: "cargo test".into(),
+            },
+        ),
+        (
+            Scope::Everywhere,
+            Rule::Tool {
+                function: "mcp__docs__search".into(),
+            },
+        ),
+    ];
+    let harness = fixture.harness();
+    // Shown for a new chat too, without a Clear button: they're removed in Settings.
+    assert!(has(&harness, "Always allowed section"));
+    assert!(has(&harness, "cargo test …"));
+    assert!(has(&harness, "mcp__docs__search"));
+    assert!(shows(&harness, "saved"));
+    assert!(harness.query_by_label("Clear").is_none());
 }
 
 // ---------------------------------------------------------------------------
@@ -979,6 +1073,44 @@ fn git_edge_cases() {
         Some("Upstream gone")
     );
     assert!(has(&harness, "No uncommitted changes"));
+}
+
+#[test]
+fn project_instructions_row_counts_files_and_opens_one() {
+    let harness = Fixture::new().harness();
+    assert_eq!(
+        harness
+            .get_by_label("Project instructions")
+            .value()
+            .as_deref(),
+        Some("None")
+    );
+
+    let doc = |path: &str| DocFile {
+        path: PathBuf::from(path),
+        scope: DocScope::Project,
+        text: "Run the checks.".into(),
+        truncated: false,
+    };
+    let mut fixture = Fixture::new();
+    fixture.project_docs = vec![
+        doc("/Users/someone/.codex/AGENTS.md"),
+        doc("/repo/CLAUDE.md"),
+    ];
+    let mut harness = fixture.harness();
+    assert_eq!(
+        harness
+            .get_by_label("Project instructions")
+            .value()
+            .as_deref(),
+        Some("2 files")
+    );
+    click(&mut harness, "Project instructions");
+    click(&mut harness, "Open CLAUDE.md in repo");
+    let actions = take(&mut harness);
+    assert!(
+        matches!(&actions[..], [Action::RevealWorkdir(path)] if path == &PathBuf::from("/repo/CLAUDE.md"))
+    );
 }
 
 #[test]

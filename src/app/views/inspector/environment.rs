@@ -15,8 +15,11 @@ use crate::app::git_info::GitInfo;
 use crate::app::theme::{self, Icon};
 use crate::app::views::header::folder_name;
 use crate::app::views::mcp_settings::{CONNECTED, WAITING};
+use crate::app::views::settings::saved_rules;
 use crate::app::workspace;
 use crate::mcp::{Server, ServerStatus};
+use crate::permissions::saved::{Rule, Scope};
+use crate::project_docs::DocFile;
 use crate::skills::Skill;
 
 /// Most skills listed before the rest are summed up.
@@ -41,6 +44,7 @@ pub(super) fn workspace(ui: &mut egui::Ui, props: &InspectorProps<'_>, actions: 
             git_rows(ui, git);
         }
         system_row(ui);
+        instructions_row(ui, props.project_docs, actions);
     });
 }
 
@@ -271,6 +275,95 @@ fn system_row(ui: &mut egui::Ui) {
     .on_hover_text(hover);
 }
 
+/// The AGENTS.md and CLAUDE.md files the model gets: how many, each path on
+/// hover, and a menu that opens one.
+fn instructions_row(ui: &mut egui::Ui, files: Option<&[DocFile]>, actions: &mut Vec<Action>) {
+    const LABEL: &str = "Project instructions";
+    let (files, value, hover) = match files {
+        None => (
+            &[][..],
+            "Off".to_owned(),
+            "AGENTS.md and CLAUDE.md files are turned off in Settings → Chats.".to_owned(),
+        ),
+        Some([]) => (
+            &[][..],
+            "None".to_owned(),
+            "No AGENTS.md or CLAUDE.md applies to this folder: none in ~/.codex or ~/.claude, \
+             or from the repository root down to here."
+                .to_owned(),
+        ),
+        Some(files) => (files, files_value(files), files_hover(files)),
+    };
+    if files.is_empty() {
+        item(
+            ui,
+            Lead::Icon(Icon::File),
+            LABEL,
+            Some(RichText::new(value)),
+            Sense::hover(),
+        )
+        .on_hover_text(hover);
+        return;
+    }
+    menu_row(
+        ui,
+        Lead::Icon(Icon::File),
+        LABEL,
+        Some(RichText::new(value)),
+        &hover,
+        |ui| {
+            for file in files {
+                let folder = file
+                    .path
+                    .parent()
+                    .map_or_else(String::new, |dir| format!(" in {}", folder_name(dir)));
+                let label = format!("Open {}{folder}", file_name(&file.path));
+                // Opening the path opens the file in the system's default app.
+                if menu_entry(ui, Some(Icon::File), &label) {
+                    actions.push(Action::RevealWorkdir(file.path.clone()));
+                }
+            }
+        },
+    );
+}
+
+/// `AGENTS.md` for one file, `3 files` for more.
+fn files_value(files: &[DocFile]) -> String {
+    match files {
+        [file] => file_name(&file.path),
+        _ => format!("{} files", files.len()),
+    }
+}
+
+/// Each file's path, with a note on those cut by the size limit.
+fn files_hover(files: &[DocFile]) -> String {
+    let lines: Vec<String> = files
+        .iter()
+        .map(|file| {
+            let note = if file.left_out() {
+                " (left out: over the size limit)"
+            } else if file.truncated {
+                " (cut short: over the size limit)"
+            } else {
+                ""
+            };
+            format!("{}{note}", file.path.display())
+        })
+        .collect();
+    format!(
+        "Sent to the model with the system prompt:\n{}",
+        lines.join("\n")
+    )
+}
+
+/// A path's last part, like `AGENTS.md`.
+fn file_name(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    )
+}
+
 /// This system's name, as people write it.
 fn os_name() -> &'static str {
     match std::env::consts::OS {
@@ -444,17 +537,22 @@ fn cut_chars(text: &str, max: usize) -> String {
 // ---------------------------------------------------------------------------
 // Always allowed
 
-/// Commands and MCP tools this chat runs without asking, with a button to
-/// forget them. Hidden when there are none.
+/// Commands and MCP tools this chat runs without asking: the chat's own, with
+/// a button to forget them, then the rules saved for its folder (marked
+/// saved; removed in Settings). Hidden when there are none.
 pub(super) fn always_allowed(
     ui: &mut egui::Ui,
     props: &InspectorProps<'_>,
     actions: &mut Vec<Action>,
 ) {
-    let Some(chat) = props.chat else {
-        return;
-    };
-    let count = chat.allowed_commands.len() + chat.allowed_tools.len();
+    let (commands, tools) = props.chat.map_or((&[][..], &[][..]), |chat| {
+        (
+            chat.allowed_commands.as_slice(),
+            chat.allowed_tools.as_slice(),
+        )
+    });
+    let in_chat = commands.len() + tools.len();
+    let count = in_chat + props.saved_rules.len();
     if count == 0 {
         return;
     }
@@ -463,9 +561,9 @@ pub(super) fn always_allowed(
         ui,
         "Always allowed",
         Some(&summary),
-        Some(("Clear", "Ask again before running these in this chat")),
+        (in_chat > 0).then_some(("Clear", "Ask again before running these in this chat")),
         |ui| {
-            for allowed in &chat.allowed_commands {
+            for allowed in commands {
                 item(
                     ui,
                     Lead::Icon(Icon::Terminal),
@@ -479,7 +577,7 @@ pub(super) fn always_allowed(
                     allowed.dir.display()
                 ));
             }
-            for function in &chat.allowed_tools {
+            for function in tools {
                 let (label, hover) = match mcp_tool_name(props.mcp_servers, function) {
                     Some(name) => (RichText::new(&name), format!("MCP tool {name}")),
                     None => (
@@ -488,6 +586,28 @@ pub(super) fn always_allowed(
                     ),
                 };
                 item(ui, Lead::Icon(Icon::Plug), label, None, Sense::hover()).on_hover_text(hover);
+            }
+            for (scope, rule) in &props.saved_rules {
+                let (label, hover) = saved_rules::describe(rule, props.mcp_servers);
+                let icon = match rule {
+                    Rule::Tool { .. } => Icon::Plug,
+                    Rule::Command { .. } | Rule::Prefix { .. } => Icon::Terminal,
+                };
+                let place = match scope {
+                    Scope::Everywhere => "every folder".to_owned(),
+                    Scope::Folder(folder) => folder.display().to_string(),
+                };
+                let muted = theme::muted(ui.visuals());
+                item(
+                    ui,
+                    Lead::Icon(icon),
+                    label,
+                    Some(RichText::new("saved").small().color(muted)),
+                    Sense::hover(),
+                )
+                .on_hover_text(format!(
+                    "{hover}\nSaved for {place}. Remove it in Settings → Chats."
+                ));
             }
         },
     );

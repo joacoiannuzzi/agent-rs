@@ -112,6 +112,8 @@ pub enum Action {
     AlwaysAllowTool(String),
     /// Forget the commands always allowed in the open chat.
     ClearAllowedCommands,
+    /// Save or forget an "always allow" rule for a project folder.
+    SavedRule(super::agent::saved::RuleAction),
 
     // Composer
     /// Send a message with files attached; `Send` is text only.
@@ -131,8 +133,12 @@ pub enum Action {
     },
     /// Drop the reply at this index (the last message) and send its prompt again.
     Regenerate(usize),
+    /// Let the open chat's reply that paused at the round limit go on.
+    ContinueTurn,
     /// Open a new chat holding a copy of the messages up to and including this index.
     BranchFrom(usize),
+    /// Review or revert the files the agent's patches changed.
+    Checkpoint(super::checkpoints::CheckpointAction),
 
     // Plan & questions
     /// Answer the question the model waits on (`ask_user`).
@@ -147,4 +153,6 @@ pub enum Action {
     RefreshSkills,
     /// Turn a skill on or off, by name.
     SetSkillEnabled(String, bool),
+    /// Send AGENTS.md and CLAUDE.md files to the model, or not.
+    SetProjectInstructions(bool),
 }

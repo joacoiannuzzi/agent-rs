@@ -95,6 +95,10 @@ fn row(ui: &mut egui::Ui, task: &Task) -> Option<Action> {
         };
         ui.label(RichText::new(kind).small().strong().color(muted));
         ui.label(RichText::new(&task.id).small().color(muted));
+        if let Some(model) = &task.model {
+            ui.label(RichText::new(model).small().color(muted))
+                .on_hover_text("The model it runs on");
+        }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if task.is_running() {
                 let stop = ui.small_button("Stop").on_hover_text(match task.kind {

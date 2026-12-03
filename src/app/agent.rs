@@ -4,6 +4,7 @@
 //! when a round calls no tools.
 
 mod auto;
+pub(in crate::app) mod saved;
 mod tasks;
 
 pub(super) use tasks::TaskWait;
@@ -28,7 +29,7 @@ use crate::tools::shell::{self, ShellCall, ShellOutput};
 use crate::tools::tasks as task_tools;
 use crate::tools::ui;
 
-/// Model rounds allowed in one turn before it is cut short.
+/// Model rounds a turn runs before it pauses for the user to let it continue.
 const MAX_TOOL_ROUNDS: usize = 50;
 
 const DENIED_COMMAND: &str = "The user declined to run this command.";
@@ -235,8 +236,10 @@ impl AgentApp {
         self.run_allowed_tools();
     }
 
-    /// Runs the waiting shell commands and MCP tools that the chat always allows.
+    /// Runs the waiting shell commands and MCP tools that the chat always
+    /// allows or a saved rule covers.
     fn run_allowed_tools(&mut self) {
+        self.run_saved_rule_tools();
         let Some(id) = self.streaming.clone() else {
             return;
         };
@@ -335,7 +338,7 @@ impl AgentApp {
                 Ok(call) => self
                     .backend
                     .run_file_tool(call_id.to_owned(), call, workdir),
-                Err(text) => self.on_file_tool_finished(call_id, FileOutput { ok: false, text }),
+                Err(text) => self.on_file_tool_finished(call_id, FileOutput::error(text)),
             },
             // Interface tools never wait for approval: `ui::open` set them up.
             ToolKind::Plan | ToolKind::Ask => {}
@@ -397,6 +400,7 @@ impl AgentApp {
     }
 
     pub(super) fn on_patch_finished(&mut self, call_id: &str, output: PatchOutput) {
+        self.record_patch(call_id, &output.changes);
         self.update_tool(call_id, |run| {
             if run.state == ToolState::Running {
                 run.state = ToolState::Finished;
@@ -415,6 +419,7 @@ impl AgentApp {
                 run.exit_code = Some(if output.ok { 0 } else { 1 });
                 run.result = Some(output.for_model());
                 run.output = output.for_display();
+                run.image = output.image.clone().map(Box::new);
             }
         });
         self.advance_turn();
@@ -458,13 +463,43 @@ impl AgentApp {
         }
         self.rounds += 1;
         if self.rounds >= MAX_TOOL_ROUNDS {
-            self.finish_stream(Status::Incomplete(format!(
-                "it reached {MAX_TOOL_ROUNDS} rounds of tool calls"
-            )));
+            // The results so far are kept; Continue sends them on.
+            self.finish_stream(Status::RoundLimit(MAX_TOOL_ROUNDS));
             return;
         }
         self.persist(&id);
         self.request_round(&id);
+    }
+
+    /// Lets the open chat's turn that paused at the round limit go on for
+    /// another batch of rounds, sending the results it has so far.
+    pub(super) fn continue_turn(&mut self) {
+        let Some(id) = self.current.clone() else {
+            return;
+        };
+        if self.current_model().is_none() || self.is_current_streaming() {
+            return;
+        }
+        let paused = self.chats.get(&id).is_some_and(|chat| {
+            let last = chat.conversation.messages().last();
+            last.is_some_and(|m| matches!(m.status, Status::RoundLimit(_)))
+        });
+        if !paused {
+            return;
+        }
+        // One turn runs at a time: continuing here stops a turn in another chat.
+        self.stop_turn();
+        let Some(chat) = self.chats.get_mut(&id) else {
+            return;
+        };
+        chat.conversation.resume_reply();
+        self.persist(&id);
+        self.hint.clear();
+        self.streaming = Some(id.clone());
+        self.rounds = 0;
+        if !self.compact_before_send(&id) {
+            self.request_round(&id);
+        }
     }
 
     pub(super) fn request_round(&mut self, chat_id: &str) {
@@ -488,6 +523,7 @@ impl AgentApp {
     ) -> Option<ChatRequest> {
         let model = self.current_model()?;
         let mut tools = tools::specs(model.freeform_apply_patch);
+        task_tools::offer_models(&mut tools, self.models.list(), &model.slug);
         tools.extend(self.skill_tools());
         tools.extend(self.backend.mcp().specs());
         Some(ChatRequest {
@@ -570,7 +606,7 @@ approval; prefer them over shell commands for looking at files.\n{}\n{}",
             text.push('\n');
             text.push_str(&note);
         }
-        text + &self.skills_environment()
+        text + &self.skills_environment() + &self.project_docs_section(workdir)
     }
 }
 
@@ -614,6 +650,7 @@ fn tool_run_from(item: &Value) -> Option<ToolRun> {
         auto_approved: false,
         auto_check: Default::default(),
         task: None,
+        image: None,
         name,
         arguments,
     };

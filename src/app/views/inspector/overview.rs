@@ -12,6 +12,7 @@ use super::{
     title_case,
 };
 use crate::app::action::Action;
+use crate::app::checkpoints::CheckpointAction;
 use crate::app::theme::{self, Icon};
 use crate::app::views::chat::{SUCCESS, time};
 use crate::app::views::context_meter::format_tokens;
@@ -101,6 +102,7 @@ pub(super) fn session(ui: &mut egui::Ui, props: &InspectorProps<'_>, actions: &m
         model_row(ui, props, actions);
         effort_row(ui, props, actions);
         permissions_row(ui, props.permission_mode, actions);
+        super::limits::rows(ui, props.limits);
 
         if let Some(total) = total_usage(messages) {
             tiles(
@@ -296,6 +298,7 @@ fn turn_state(busy: bool, messages: &[Message]) -> &'static str {
         (Role::Assistant, Status::Stopped) => "Stopped",
         (Role::Assistant, Status::Failed(_)) => "Failed",
         (Role::Assistant, Status::Incomplete(_)) => "Ended early",
+        (Role::Assistant, Status::RoundLimit(_)) => "Paused",
         _ => "Idle",
     }
 }
@@ -413,7 +416,10 @@ pub(super) fn activity(ui: &mut egui::Ui, props: &InspectorProps<'_>, actions: &
             subheading(ui, &format!("Files changed · {}", stats.files.len()));
             for file in stats.files.iter().take(MAX_FILES) {
                 if file_row(ui, file) {
-                    actions.push(Action::ShowMessage(file.message));
+                    actions.push(Action::Checkpoint(CheckpointAction::ReviewFile {
+                        path: file.path.clone(),
+                        message: file.message,
+                    }));
                 }
             }
             let more = stats.files.len().saturating_sub(MAX_FILES);
@@ -427,14 +433,14 @@ pub(super) fn activity(ui: &mut egui::Ui, props: &InspectorProps<'_>, actions: &
 }
 
 /// One changed file: its name, then its folder, muted. Returns whether it
-/// was clicked (to show its latest edit).
+/// was clicked (to show its changes).
 fn file_row(ui: &mut egui::Ui, file: &ChangedFile) -> bool {
     let (name, dir) = split_path(&file.path);
     let edits = match file.edits {
         1 => "1 edit".to_owned(),
         n => format!("{n} edits"),
     };
-    let hover = format!("{}\n{edits}. Click to show the latest one.", file.path);
+    let hover = format!("{}\n{edits}. Click to review the changes.", file.path);
     let value = (!dir.is_empty()).then(|| RichText::new(dir));
     item(ui, Lead::Icon(Icon::File), name, value, Sense::click())
         .on_hover_text(hover)
@@ -612,6 +618,7 @@ mod tests {
             auto_approved: false,
             auto_check: Default::default(),
             task: None,
+            image: None,
         })
     }
 
