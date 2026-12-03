@@ -32,6 +32,7 @@ use crate::codex::{ModelInfo, RateLimits};
 use crate::conversation::Conversation;
 use crate::mcp::Server;
 use crate::permissions::PermissionMode;
+use crate::permissions::saved::{Rule, Scope};
 use crate::project_docs::DocFile;
 use crate::skills::Skill;
 use crate::tasks::Task;
@@ -88,6 +89,8 @@ pub struct InspectorProps<'a> {
     pub project_docs: Option<&'a [DocFile]>,
     /// The ChatGPT plan's usage limits; `None` until a response reports them.
     pub limits: Option<&'a RateLimits>,
+    /// Saved "always allow" rules that apply in `workdir`.
+    pub saved_rules: Vec<(Scope, &'a Rule)>,
 }
 
 pub fn show(ui: &mut egui::Ui, props: &InspectorProps<'_>) -> Vec<Action> {

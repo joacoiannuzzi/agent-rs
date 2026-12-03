@@ -63,6 +63,8 @@ pub struct AgentApp {
     permission_mode: PermissionMode,
     /// The same, shared with running sub-agents.
     shared_mode: crate::tasks::agent::SharedMode,
+    /// Commands and MCP tools always allowed in project folders, kept between launches.
+    saved_rules: crate::permissions::saved::SavedRules,
     /// Background commands and sub-agents started since launch.
     tasks: crate::tasks::Tasks,
     /// `task_output` calls waiting for a task to end.
@@ -110,6 +112,7 @@ impl AgentApp {
             backend.fetch_models();
         }
         let (chats, errors) = Chats::load(ChatStore::open_default());
+        let (saved_rules, rules_error) = crate::permissions::saved::SavedRules::load_default();
         Self {
             backend,
             settings,
@@ -121,6 +124,7 @@ impl AgentApp {
             streaming: None,
             rounds: 0,
             permission_mode: PermissionMode::Ask,
+            saved_rules,
             shared_mode: Arc::new(RwLock::new(PermissionMode::Ask)),
             tasks: Default::default(),
             task_waits: Vec::new(),
@@ -132,7 +136,9 @@ impl AgentApp {
             workdir: dirs::home_dir().unwrap_or_else(|| PathBuf::from(".")),
             new_chat_workdir: None,
             blank: Conversation::default(),
-            notice: (!errors.is_empty()).then(|| errors.join("\n")),
+            notice: (!errors.is_empty())
+                .then(|| errors.join("\n"))
+                .or(rules_error),
             composer: Composer {
                 focus: true,
                 ..Composer::default()
@@ -372,6 +378,7 @@ impl AgentApp {
             Action::RevealWorkdir(dir) => self.reveal_workdir(&dir),
             Action::AlwaysAllowTool(call_id) => self.always_allow_tool(&call_id),
             Action::ClearAllowedCommands => self.clear_allowed_commands(),
+            Action::SavedRule(change) => self.on_rule_action(change),
             Action::SendWithAttachments(text, files) => self.send_with_attachments(text, files),
             Action::PickAttachments => self.pick_attachments(),
             Action::EditMessage { index, text } => self.edit_message(index, text),

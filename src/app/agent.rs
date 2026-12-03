@@ -4,6 +4,7 @@
 //! when a round calls no tools.
 
 mod auto;
+pub(in crate::app) mod saved;
 mod tasks;
 
 pub(super) use tasks::TaskWait;
@@ -235,8 +236,10 @@ impl AgentApp {
         self.run_allowed_tools();
     }
 
-    /// Runs the waiting shell commands and MCP tools that the chat always allows.
+    /// Runs the waiting shell commands and MCP tools that the chat always
+    /// allows or a saved rule covers.
     fn run_allowed_tools(&mut self) {
+        self.run_saved_rule_tools();
         let Some(id) = self.streaming.clone() else {
             return;
         };

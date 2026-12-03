@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use crate::chats::AllowedCommand;
 use crate::codex::{ApiError, ChatRequest, CodexClient, ModelInfo, StreamEvent, message_item};
+use crate::permissions::saved::SavedRules;
 use crate::permissions::{CallKind, CallReview, PermissionMode, Verdict, classifier};
 use crate::tools::files::{FileCall, FileOutput};
 use crate::tools::patch::{self, PatchOutput};
@@ -42,6 +43,8 @@ pub struct AgentJob {
     pub mode: SharedMode,
     /// Commands the chat always allows.
     pub allowed: Vec<AllowedCommand>,
+    /// Rules saved for project folders, as when the sub-agent started.
+    pub saved: SavedRules,
     /// The model Auto mode checks calls with, if any.
     pub classifier: Option<ModelInfo>,
     /// The chat's latest user messages, for the classifier.
@@ -341,10 +344,11 @@ async fn allowed(
     dir: &Path,
 ) -> Result<(), String> {
     let always = kind == CallKind::Shell
-        && job
+        && (job
             .allowed
             .iter()
-            .any(|a| a.command == call && a.dir == dir);
+            .any(|a| a.command == call && a.dir == dir)
+            || job.saved.allows_command(call, dir, &job.workdir).is_some());
     match read_mode(&job.mode) {
         PermissionMode::Bypass => return Ok(()),
         _ if always => return Ok(()),
@@ -555,9 +559,48 @@ mod tests {
                 command: "make deploy".into(),
                 dir: PathBuf::from("/p"),
             }],
+            saved: SavedRules::default(),
             classifier: None,
             user_messages: Vec::new(),
         }
+    }
+
+    #[tokio::test]
+    async fn runs_commands_a_saved_rule_covers() {
+        use crate::permissions::saved::{Rule, Scope, canonical_folder};
+        let http = reqwest::Client::new();
+        let auth =
+            crate::auth::AuthStore::in_memory(http.clone(), crate::auth::tokens_for_tests("acct"));
+        let client = CodexClient::with_base_url(http, auth, "http://127.0.0.1:9");
+        let dir = std::env::temp_dir().join(format!(
+            "agent-rs-subagent-rules-{}",
+            crate::fs_util::random_hex(6)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = canonical_folder(&dir).unwrap();
+        let mut auto = job(PermissionMode::Auto);
+        auto.workdir = dir.clone();
+        let prefix = Rule::Prefix {
+            prefix: "cargo test".into(),
+        };
+        auto.saved.add(Scope::Folder(dir.clone()), prefix).unwrap();
+        // No classifier model: only the saved rule lets it run.
+        assert!(
+            allowed(&client, &auto, CallKind::Shell, "cargo test --lib", &dir)
+                .await
+                .is_ok()
+        );
+        assert!(
+            allowed(&client, &auto, CallKind::Shell, "cargo test; rm x", &dir)
+                .await
+                .is_err()
+        );
+        assert!(
+            allowed(&client, &auto, CallKind::Shell, "cargo build", &dir)
+                .await
+                .is_err()
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[tokio::test]

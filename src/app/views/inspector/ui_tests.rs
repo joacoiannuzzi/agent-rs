@@ -20,7 +20,8 @@ use crate::codex::{ModelInfo, RateLimits, Usage};
 use crate::conversation::{Conversation, Part, Status, ToolKind, ToolRun, ToolState};
 use crate::mcp::{Server, ServerStatus};
 use crate::permissions::PermissionMode;
-use crate::project_docs::{DocFile, Scope};
+use crate::permissions::saved::{Rule, Scope};
+use crate::project_docs::{DocFile, Scope as DocScope};
 use crate::skills::{Skill, Source};
 use crate::tasks::{TaskKind, TaskStatus, Tasks};
 use crate::tools::plan::{Plan, PlanStep, StepStatus};
@@ -46,6 +47,7 @@ struct Fixture {
     git: Option<GitInfo>,
     project_docs: Vec<DocFile>,
     limits: Option<RateLimits>,
+    saved_rules: Vec<(Scope, Rule)>,
     dark: bool,
     actions: Vec<Action>,
 }
@@ -74,6 +76,7 @@ impl Fixture {
             git: None,
             project_docs: Vec::new(),
             limits: None,
+            saved_rules: Vec::new(),
             dark: false,
             actions: Vec::new(),
         }
@@ -175,6 +178,11 @@ impl Fixture {
             git: self.git.as_ref(),
             project_docs: Some(&self.project_docs),
             limits: self.limits.as_ref(),
+            saved_rules: self
+                .saved_rules
+                .iter()
+                .map(|(scope, rule)| (scope.clone(), rule))
+                .collect(),
         }
     }
 }
@@ -720,6 +728,32 @@ fn always_allowed_lists_and_clears() {
     ));
 }
 
+#[test]
+fn always_allowed_marks_saved_rules() {
+    let mut fixture = Fixture::new();
+    fixture.saved_rules = vec![
+        (
+            Scope::Folder(PathBuf::from("/Users/someone/dev/project")),
+            Rule::Prefix {
+                prefix: "cargo test".into(),
+            },
+        ),
+        (
+            Scope::Everywhere,
+            Rule::Tool {
+                function: "mcp__docs__search".into(),
+            },
+        ),
+    ];
+    let harness = fixture.harness();
+    // Shown for a new chat too, without a Clear button: they're removed in Settings.
+    assert!(has(&harness, "Always allowed section"));
+    assert!(has(&harness, "cargo test …"));
+    assert!(has(&harness, "mcp__docs__search"));
+    assert!(shows(&harness, "saved"));
+    assert!(harness.query_by_label("Clear").is_none());
+}
+
 // ---------------------------------------------------------------------------
 // Rendering
 
@@ -1052,7 +1086,7 @@ fn project_instructions_row_counts_files_and_opens_one() {
 
     let doc = |path: &str| DocFile {
         path: PathBuf::from(path),
-        scope: Scope::Project,
+        scope: DocScope::Project,
         text: "Run the checks.".into(),
         truncated: false,
     };

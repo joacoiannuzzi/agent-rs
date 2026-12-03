@@ -15,8 +15,10 @@ use crate::app::git_info::GitInfo;
 use crate::app::theme::{self, Icon};
 use crate::app::views::header::folder_name;
 use crate::app::views::mcp_settings::{CONNECTED, WAITING};
+use crate::app::views::settings::saved_rules;
 use crate::app::workspace;
 use crate::mcp::{Server, ServerStatus};
+use crate::permissions::saved::{Rule, Scope};
 use crate::project_docs::DocFile;
 use crate::skills::Skill;
 
@@ -535,17 +537,22 @@ fn cut_chars(text: &str, max: usize) -> String {
 // ---------------------------------------------------------------------------
 // Always allowed
 
-/// Commands and MCP tools this chat runs without asking, with a button to
-/// forget them. Hidden when there are none.
+/// Commands and MCP tools this chat runs without asking: the chat's own, with
+/// a button to forget them, then the rules saved for its folder (marked
+/// saved; removed in Settings). Hidden when there are none.
 pub(super) fn always_allowed(
     ui: &mut egui::Ui,
     props: &InspectorProps<'_>,
     actions: &mut Vec<Action>,
 ) {
-    let Some(chat) = props.chat else {
-        return;
-    };
-    let count = chat.allowed_commands.len() + chat.allowed_tools.len();
+    let (commands, tools) = props.chat.map_or((&[][..], &[][..]), |chat| {
+        (
+            chat.allowed_commands.as_slice(),
+            chat.allowed_tools.as_slice(),
+        )
+    });
+    let in_chat = commands.len() + tools.len();
+    let count = in_chat + props.saved_rules.len();
     if count == 0 {
         return;
     }
@@ -554,9 +561,9 @@ pub(super) fn always_allowed(
         ui,
         "Always allowed",
         Some(&summary),
-        Some(("Clear", "Ask again before running these in this chat")),
+        (in_chat > 0).then_some(("Clear", "Ask again before running these in this chat")),
         |ui| {
-            for allowed in &chat.allowed_commands {
+            for allowed in commands {
                 item(
                     ui,
                     Lead::Icon(Icon::Terminal),
@@ -570,7 +577,7 @@ pub(super) fn always_allowed(
                     allowed.dir.display()
                 ));
             }
-            for function in &chat.allowed_tools {
+            for function in tools {
                 let (label, hover) = match mcp_tool_name(props.mcp_servers, function) {
                     Some(name) => (RichText::new(&name), format!("MCP tool {name}")),
                     None => (
@@ -579,6 +586,28 @@ pub(super) fn always_allowed(
                     ),
                 };
                 item(ui, Lead::Icon(Icon::Plug), label, None, Sense::hover()).on_hover_text(hover);
+            }
+            for (scope, rule) in &props.saved_rules {
+                let (label, hover) = saved_rules::describe(rule, props.mcp_servers);
+                let icon = match rule {
+                    Rule::Tool { .. } => Icon::Plug,
+                    Rule::Command { .. } | Rule::Prefix { .. } => Icon::Terminal,
+                };
+                let place = match scope {
+                    Scope::Everywhere => "every folder".to_owned(),
+                    Scope::Folder(folder) => folder.display().to_string(),
+                };
+                let muted = theme::muted(ui.visuals());
+                item(
+                    ui,
+                    Lead::Icon(icon),
+                    label,
+                    Some(RichText::new("saved").small().color(muted)),
+                    Sense::hover(),
+                )
+                .on_hover_text(format!(
+                    "{hover}\nSaved for {place}. Remove it in Settings → Chats."
+                ));
             }
         },
     );

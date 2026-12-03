@@ -1,4 +1,5 @@
 mod auto_mode;
+pub(in crate::app::views) mod saved_rules;
 
 use std::path::Path;
 
@@ -22,6 +23,8 @@ pub struct SettingsProps<'a> {
     pub chats_dir: Option<&'a Path>,
     pub skills: super::skills_settings::SkillsProps<'a>,
     pub mcp: &'a McpManager,
+    /// Commands and MCP tools always allowed in project folders.
+    pub saved_rules: &'a crate::permissions::saved::SavedRules,
 }
 
 /// The settings window: a list of sections on the left, the chosen one on the right.
@@ -284,6 +287,9 @@ fn chats(ui: &mut egui::Ui, props: &SettingsProps<'_>, actions: &mut Vec<Action>
     ui.add_space(14.0);
 
     auto_mode::show(ui, props, actions);
+    ui.add_space(14.0);
+
+    saved_rules::show(ui, props, actions);
     ui.add_space(14.0);
 
     heading(ui, "Import and export");

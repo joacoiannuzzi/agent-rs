@@ -115,6 +115,7 @@ impl AgentApp {
                     disabled: &self.settings.disabled_skills,
                 },
                 mcp: self.backend.mcp(),
+                saved_rules: &self.saved_rules,
             };
             actions.extend(views::settings::show(ctx, &mut self.settings_ui, props));
         }
