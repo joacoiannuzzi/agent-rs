@@ -151,9 +151,11 @@ fn card(ui: &mut egui::Ui, server: &Server, actions: &mut Vec<Action>) {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let dots =
                         theme::icon_button(ui, Icon::Dots, 26.0).on_hover_text("More options");
-                    egui::Popup::menu(&dots)
-                        .align(egui::RectAlign::BOTTOM_END)
-                        .show(|ui| menu(ui, server, actions));
+                    theme::popup_above(
+                        &dots,
+                        egui::Popup::menu(&dots).align(egui::RectAlign::BOTTOM_END),
+                        |ui| menu(ui, server, actions),
+                    );
                     let mut on = server.status != ServerStatus::Disabled;
                     let hover = if on { "Turn off" } else { "Turn on" };
                     if theme::toggle_switch(ui, &mut on)

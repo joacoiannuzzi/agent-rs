@@ -426,6 +426,27 @@ pub fn paint_icon(ui: &Ui, icon: Icon, c: Pos2, size: f32, color: Color32) {
     }
 }
 
+/// Shows `popup` (built from `button`) as a sublayer of the button's layer, so a
+/// menu opened inside a modal stays above it. Without this, egui keeps a popup's
+/// old place in the layer order when the modal and the popup both ask to move
+/// to the top in the same frame (a click whose press and release land together),
+/// leaving the menu hidden behind the modal.
+pub fn popup_above<R>(
+    button: &Response,
+    popup: egui::Popup<'_>,
+    content: impl FnOnce(&mut Ui) -> R,
+) -> Option<egui::InnerResponse<R>> {
+    let shown = popup.show(content);
+    if let Some(shown) = &shown
+        && shown.response.layer_id.order == button.layer_id.order
+    {
+        button
+            .ctx
+            .set_sublayer(button.layer_id, shown.response.layer_id);
+    }
+    shown
+}
+
 /// A full-width row in a popup menu: optional icon, label, and a check when `selected`.
 /// Clicking it closes the menu.
 pub fn menu_item(ui: &mut Ui, icon: Option<Icon>, label: &str, selected: bool) -> Response {

@@ -19,7 +19,7 @@ pub(super) fn show(ui: &mut egui::Ui, props: &SettingsProps<'_>, actions: &mut V
             (None, None) => "Automatic".to_owned(),
         };
         let response = theme::dropdown_button(ui, RichText::new(label), 240.0);
-        egui::Popup::menu(&response).show(|ui| {
+        theme::popup_above(&response, egui::Popup::menu(&response), |ui| {
             egui::ScrollArea::vertical()
                 .max_height(300.0)
                 .show(ui, |ui| {

@@ -213,7 +213,7 @@ fn chats(ui: &mut egui::Ui, props: &SettingsProps<'_>, actions: &mut Vec<Action>
             ui.horizontal(|ui| {
                 let label = current.map_or("Choose a model", |m| m.display_name.as_str());
                 let response = theme::dropdown_button(ui, RichText::new(label), 240.0);
-                egui::Popup::menu(&response).show(|ui| {
+                theme::popup_above(&response, egui::Popup::menu(&response), |ui| {
                     egui::ScrollArea::vertical()
                         .max_height(300.0)
                         .show(ui, |ui| {
@@ -238,7 +238,7 @@ fn chats(ui: &mut egui::Ui, props: &SettingsProps<'_>, actions: &mut Vec<Action>
                         RichText::new(format!("{} effort", title_case(effort))),
                         180.0,
                     );
-                    egui::Popup::menu(&response).show(|ui| {
+                    theme::popup_above(&response, egui::Popup::menu(&response), |ui| {
                         ui.set_min_width(140.0);
                         for level in &model.efforts {
                             if theme::menu_item(ui, None, &title_case(level), level == effort)
