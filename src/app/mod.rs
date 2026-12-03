@@ -2,6 +2,7 @@
 
 mod action;
 mod agent;
+mod checkpoints;
 mod composer_state;
 mod context;
 mod context_analysis;
@@ -99,6 +100,8 @@ pub struct AgentApp {
     git: git_info::GitWatcher,
     /// The ChatGPT plan's usage limits from the latest response. Not saved.
     rate_limits: Option<crate::codex::RateLimits>,
+    /// What the agent's patches changed, for review and undo.
+    checkpoints: checkpoints::CheckpointsState,
 }
 
 impl AgentApp {
@@ -152,6 +155,7 @@ impl AgentApp {
             project_docs: project_docs::ProjectDocsState::new(cc.egui_ctx.clone()),
             git: git_info::GitWatcher::new(cc.egui_ctx.clone()),
             rate_limits: None,
+            checkpoints: checkpoints::CheckpointsState::new(),
         }
     }
 
@@ -315,6 +319,7 @@ impl AgentApp {
                 if let Err(e) = self.chats.delete(&id) {
                     self.notice = Some(e);
                 }
+                self.forget_checkpoints(&id);
             }
             Action::ToggleSidebar => self.settings.sidebar_open = !self.settings.sidebar_open,
             Action::ToggleInspector => {
@@ -385,6 +390,7 @@ impl AgentApp {
             Action::Regenerate(index) => self.regenerate(index),
             Action::ContinueTurn => self.continue_turn(),
             Action::BranchFrom(index) => self.branch_from(index),
+            Action::Checkpoint(action) => self.apply_checkpoint(action),
             Action::AnswerQuestion { call_id, answer } => self.answer_question(&call_id, &answer),
             Action::DismissPlan(id) => self.dismiss_plan(&id),
             Action::StopTask(id) => self.stop_task_by_user(&id),
@@ -417,6 +423,7 @@ impl AgentApp {
             || self.settings_ui.open
             || self.settings_ui.alert.is_some()
             || self.settings_ui.mcp_dialog.is_some()
+            || self.checkpoints.dialog_open()
     }
 
     fn is_current_streaming(&self) -> bool {
@@ -519,6 +526,7 @@ impl AgentApp {
 
         self.share_context_meter(ui.ctx());
         self.dismiss_hint_if_typed();
+        self.transcript.changes = self.turn_changes();
         egui::Panel::bottom("composer")
             .frame(egui::Frame::new().fill(palette.panel).inner_margin(Margin {
                 left: 16,
@@ -620,6 +628,7 @@ impl eframe::App for AgentApp {
                 if let Some(dialog) = &mut self.chat_dialog {
                     actions.extend(views::chat_dialog::show(ui.ctx(), dialog));
                 }
+                actions.extend(self.checkpoint_dialogs(ui.ctx()));
                 if let Some(attachment) = &self.preview
                     && views::preview::show(ui.ctx(), attachment)
                 {

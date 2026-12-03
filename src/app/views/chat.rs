@@ -3,6 +3,7 @@
 
 mod auto_note;
 mod buttons;
+pub mod changes;
 mod find;
 mod mcp_card;
 mod save_rule;
@@ -78,6 +79,8 @@ pub struct TranscriptState {
     scrolled_up: bool,
     /// A message to scroll into view on the next frame.
     reveal: Option<usize>,
+    /// The open chat's file changes, set by the app before each frame.
+    pub changes: changes::TurnChanges,
 }
 
 impl TranscriptState {
@@ -148,6 +151,8 @@ enum RowClick {
     Edit,
     Regenerate,
     Branch,
+    /// Anything else, such as reviewing or reverting the turn's file changes.
+    Action(Action),
 }
 
 pub fn show(
@@ -307,10 +312,18 @@ fn message_block(
         notice_message(ui, message, ctx);
         return None;
     }
+    // The file changes of the turn this message starts, if it is a user message.
+    let turn = match message.role {
+        Role::User => state.changes.turns.get(&ctx.index).copied(),
+        Role::Assistant => None,
+    };
     let (content, mut action) = match message.role {
         Role::User => user_message(ui, message, ctx.query),
-        Role::Assistant => assistant_message(ui, message, ctx, cache),
+        Role::Assistant => assistant_message(ui, message, ctx, cache, &state.changes),
     };
+    if let Some(turn) = &turn {
+        changes::reverted_note(ui, turn);
+    }
     if ctx.matched {
         let stroke = if ctx.current {
             Stroke::new(1.5, theme::ACCENT)
@@ -332,7 +345,8 @@ fn message_block(
         ui.scroll_to_rect(content, Some(Align::TOP));
     }
 
-    match action_row(ui, message, ctx, top) {
+    match action_row(ui, message, ctx, top, turn.as_ref()) {
+        Some(RowClick::Action(a)) => action = Some(a),
         Some(RowClick::Edit) => {
             state.edit = Some(Edit {
                 index: ctx.index,
@@ -350,14 +364,16 @@ fn message_block(
     action
 }
 
-/// Copy, edit, regenerate and branch buttons with the message's time. Shown
-/// while the pointer is over the message (always under the last reply); the
-/// row keeps its space either way, so nothing moves.
+/// Copy, edit, regenerate and branch buttons with the message's time, and
+/// review and revert for a turn that changed files. Shown while the pointer
+/// is over the message (always under the last reply); the row keeps its
+/// space either way, so nothing moves.
 fn action_row(
     ui: &mut egui::Ui,
     message: &Message,
     ctx: &MessageCtx<'_>,
     top: f32,
+    turn: Option<&changes::TurnState>,
 ) -> Option<RowClick> {
     let row = Rect::from_min_size(
         ui.cursor().min,
@@ -387,6 +403,18 @@ fn action_row(
                 click = Some(RowClick::Edit);
             }
             copy_button(ui, copy_id, ACTION_SIZE, text);
+            if let Some(turn) = turn {
+                let tooltip = changes::review_tooltip(turn);
+                if glyph_button(ui, Glyph::Icon(Icon::Diff), ACTION_SIZE, &tooltip).clicked() {
+                    click = Some(RowClick::Action(changes::review(ctx.index)));
+                }
+                if turn.can_revert
+                    && !ctx.busy
+                    && glyph_button(ui, Glyph::Undo, ACTION_SIZE, changes::REVERT_TOOLTIP).clicked()
+                {
+                    click = Some(RowClick::Action(changes::revert(ctx.index)));
+                }
+            }
         } else {
             copy_button(ui, copy_id, ACTION_SIZE, text);
             if ctx.last
@@ -585,8 +613,9 @@ fn assistant_message(
     message: &Message,
     ctx: &MessageCtx<'_>,
     cache: &mut CommonMarkCache,
+    changes: &changes::TurnChanges,
 ) -> (Rect, Option<Action>) {
-    let response = ui.vertical(|ui| assistant_parts(ui, message, ctx, cache));
+    let response = ui.vertical(|ui| assistant_parts(ui, message, ctx, cache, changes));
     (response.response.rect, response.inner)
 }
 
@@ -595,6 +624,7 @@ fn assistant_parts(
     message: &Message,
     ctx: &MessageCtx<'_>,
     cache: &mut CommonMarkCache,
+    changes: &changes::TurnChanges,
 ) -> Option<Action> {
     let mut action = None;
     let muted = theme::muted(ui.visuals());
@@ -628,15 +658,18 @@ fn assistant_parts(
             }
             Part::Tool(run) => {
                 let shortcuts = first_pending == Some(run.call_id.as_str());
+                let patch = changes.patches.get(&run.call_id);
                 // Interface tools draw their own cards, unless the call was malformed.
                 let card = match run.kind {
-                    _ if run.state == ToolState::Invalid => tool_card(ui, key, run, shortcuts),
+                    _ if run.state == ToolState::Invalid => {
+                        tool_card(ui, key, run, shortcuts, patch)
+                    }
                     ToolKind::Plan => {
                         super::plan::card(ui, run);
                         None
                     }
                     ToolKind::Ask => super::question::card(ui, run),
-                    _ => tool_card(ui, key, run, shortcuts),
+                    _ => tool_card(ui, key, run, shortcuts, patch),
                 };
                 if let Some(a) = card {
                     action = Some(a);
@@ -737,12 +770,14 @@ fn web_search_row(ui: &mut egui::Ui, search: &WebSearch, streaming: bool) {
 }
 
 /// A command or patch the model wants to run, with its approval buttons or its result.
-/// `shortcuts` shows the approval shortcuts on its buttons.
+/// `shortcuts` shows the approval shortcuts on its buttons; `patch` is what
+/// was recorded of an applied patch's changes, if anything.
 fn tool_card(
     ui: &mut egui::Ui,
     key: PartKey<'_>,
     run: &ToolRun,
     shortcuts: bool,
+    patch: Option<&changes::PatchState>,
 ) -> Option<Action> {
     let mut action = None;
     let visuals = ui.visuals().clone();
@@ -819,7 +854,7 @@ fn tool_card(
                     );
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    state_badge(ui, run);
+                    state_badge(ui, run, patch);
                 });
             });
             if is_patch {
@@ -913,7 +948,13 @@ fn tool_card(
                     }
                 }
                 // The file list above already says what an applied patch did.
-                ToolState::Finished if is_patch && run.exit_code == Some(0) => {}
+                ToolState::Finished if is_patch && run.exit_code == Some(0) => {
+                    if patch.is_some()
+                        && let Some(a) = changes::review_patch_button(ui, &run.call_id)
+                    {
+                        action = Some(a);
+                    }
+                }
                 ToolState::Finished if is_patch => {
                     ui.add(
                         egui::Label::new(
@@ -994,7 +1035,7 @@ fn approve_button(ui: &egui::Ui, label: &str, hint: Option<&str>) -> egui::Butto
         .corner_radius(CornerRadius::same(10))
 }
 
-fn state_badge(ui: &mut egui::Ui, run: &ToolRun) {
+fn state_badge(ui: &mut egui::Ui, run: &ToolRun, patch: Option<&changes::PatchState>) {
     let muted = theme::muted(ui.visuals());
     let error = ui.visuals().error_fg_color;
     let (text, color) = match run.state {
@@ -1002,7 +1043,10 @@ fn state_badge(ui: &mut egui::Ui, run: &ToolRun) {
         ToolState::Asking => ("Waiting for you".to_owned(), theme::ACCENT),
         ToolState::Running => ("Running".to_owned(), muted),
         ToolState::Finished if run.kind == ToolKind::Patch => match run.exit_code {
-            Some(0) => ("Applied".to_owned(), SUCCESS),
+            Some(0) => match changes::reverted_badge(patch) {
+                Some(reverted) => (reverted.to_owned(), muted),
+                None => ("Applied".to_owned(), SUCCESS),
+            },
             _ => ("Failed".to_owned(), error),
         },
         ToolState::Finished
@@ -1129,7 +1173,13 @@ mod tests {
                         };
                         let mut cache = CommonMarkCache::default();
                         let message = &conversation.messages()[1];
-                        actions.extend(assistant_parts(ui, message, &ctx, &mut cache));
+                        actions.extend(assistant_parts(
+                            ui,
+                            message,
+                            &ctx,
+                            &mut cache,
+                            &Default::default(),
+                        ));
                     },
                     (paused(), Vec::new()),
                 );

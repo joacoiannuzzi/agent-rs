@@ -10,6 +10,7 @@ use egui_kittest::kittest::Queryable;
 
 use super::{InspectorProps, show};
 use crate::app::action::Action;
+use crate::app::checkpoints::CheckpointAction;
 use crate::app::context_analysis::{Analysis, Category, Item};
 use crate::app::git_info::{Changes, Commit, GitInfo};
 use crate::app::theme;
@@ -531,7 +532,7 @@ fn plan_lists_its_steps() {
 // Activity
 
 #[test]
-fn activity_rows_jump_to_their_message() {
+fn activity_rows_review_files_and_jump_to_their_message() {
     let mut harness = Fixture::with_chat().harness();
     assert!(shows(&harness, "Commands · 1"));
     assert!(shows(&harness, "File edits · 1"));
@@ -539,7 +540,8 @@ fn activity_rows_jump_to_their_message() {
     click(&mut harness, "main.rs");
     assert!(matches!(
         take(&mut harness).as_slice(),
-        [Action::ShowMessage(1)]
+        [Action::Checkpoint(CheckpointAction::ReviewFile { path, message: 1 })]
+            if path == "src/main.rs"
     ));
     click(&mut harness, "$ cargo build");
     assert!(matches!(

@@ -17,6 +17,8 @@ pub enum Glyph {
     Retry,
     /// A forking line, for branching a chat.
     Branch,
+    /// An arrow turning back, for reverting file changes.
+    Undo,
     ChevronUp,
     ChevronDown,
     Close,
@@ -105,6 +107,22 @@ pub fn paint(ui: &Ui, glyph: Glyph, c: Pos2, size: f32, color: Color32) {
             for point in [top_left, bottom_left, top_right] {
                 painter.circle_stroke(point, dot, stroke);
             }
+        }
+        Glyph::Undo => {
+            // An arrow pointing left whose tail loops down and back.
+            let tip = pos2(c.x - s * 0.65, c.y - s * 0.3);
+            let turn = pos2(c.x + s * 0.15, c.y + s * 0.1);
+            let r = s * 0.4;
+            let mut points = vec![tip];
+            points.extend((0..=12).map(|i| {
+                let a = -PI / 2.0 + PI * i as f32 / 12.0;
+                turn + vec2(a.cos(), a.sin()) * r
+            }));
+            points.push(pos2(c.x - s * 0.35, turn.y + r));
+            painter.line(points, stroke);
+            let head = s * 0.32;
+            painter.line_segment([tip, tip + vec2(head, -head)], stroke);
+            painter.line_segment([tip, tip + vec2(head, head)], stroke);
         }
         Glyph::ChevronUp => theme_chevron(ui, c, s, -1.0, stroke),
         Glyph::ChevronDown => theme_chevron(ui, c, s, 1.0, stroke),

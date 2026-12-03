@@ -300,6 +300,7 @@ impl Backend {
                 .unwrap_or_else(|e| PatchOutput {
                     success: false,
                     summary: format!("The patch could not be applied: {e}"),
+                    changes: Vec::new(),
                 });
             emit.send(BackendEvent::PatchFinished { call_id, output });
         });
