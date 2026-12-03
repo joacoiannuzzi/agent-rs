@@ -15,18 +15,20 @@ line, short (under 100 characters), concrete, and in the language the user write
 
 Good predictions follow directly from the last reply: accepting something the assistant offered \
 (\"Yes, add the tests too\"), asking for the obvious next step (\"Now run the build and fix any \
-errors\"), or the natural follow-up question. Match the user's tone and level of detail.
+errors\"), going deeper on one part of the answer (\"Tell me more about the second one\"), or \
+the natural follow-up question. Match the user's tone and level of detail. Almost every reply has \
+a reasonable next message, so give your best guess even when you are not certain.
 
 Do not answer or continue the conversation yourself, do not thank the assistant, do not ask for \
-something the assistant already did, and do not describe the user in the third person. If there \
-is no clear next step, the conversation looks finished, or you are unsure, reply with exactly \
-NONE.
+something the assistant already did or a question the user already answered, and do not describe \
+the user in the third person. Reply with exactly NONE only when the user clearly ended the \
+conversation (for example they said goodbye or that they are done).
 
 Reply with the message only: no quotes, no labels, no explanation.";
 
 /// What the hint request ends with, after the conversation.
 const HINT_ASK: &str = "What will the user most likely send next? Reply with that message \
-only, or NONE.";
+only.";
 
 /// Messages from the end of the conversation the hint request sees.
 const HINT_MESSAGES: usize = 4;
