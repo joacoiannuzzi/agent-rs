@@ -107,6 +107,7 @@ pub fn show(
                     ui.spacing_mut().item_spacing.x = 2.0;
                     permissions_picker(ui, props.bypass_permissions, &mut action);
                     model_picker(ui, &props, &mut action);
+                    super::context_meter::show(ui, &mut action);
                 },
             );
     });

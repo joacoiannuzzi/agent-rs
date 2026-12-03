@@ -43,7 +43,9 @@ impl AgentApp {
         self.current = Some(id.clone());
         self.streaming = Some(id.clone());
         self.rounds = 0;
-        self.request_round(&id);
+        if !self.compact_before_send(&id) {
+            self.request_round(&id);
+        }
     }
 
     /// Stops the turn in progress, if any.
@@ -94,6 +96,7 @@ impl AgentApp {
                     _ => {}
                 }
             }
+            StreamEvent::Usage(usage) => self.on_usage(usage),
             StreamEvent::Completed => {
                 self.backend.finish_chat();
                 self.advance_turn();
@@ -253,7 +256,7 @@ impl AgentApp {
         self.request_round(&id);
     }
 
-    fn request_round(&mut self, chat_id: &str) {
+    pub(super) fn request_round(&mut self, chat_id: &str) {
         let Some((model, freeform, parallel)) = self.current_model().map(|m| {
             (
                 m.slug.clone(),

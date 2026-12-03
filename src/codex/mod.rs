@@ -2,13 +2,17 @@
 //! which speaks the OpenAI Responses API and authenticates with a ChatGPT session.
 
 mod client;
+mod compact;
 mod input;
 mod models;
 mod sse;
 mod title;
+mod usage;
 
 pub use client::{ApiError, ChatRequest, CodexClient};
+pub use compact::{CompactRequest, transcript};
 pub use input::conversation_input;
 pub use models::ModelInfo;
 pub use sse::StreamEvent;
 pub use title::TitleRequest;
+pub use usage::Usage;

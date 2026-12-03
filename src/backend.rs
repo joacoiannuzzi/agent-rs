@@ -11,7 +11,9 @@ use tokio::task::JoinHandle;
 
 use crate::auth::{Account, AuthStore};
 use crate::chats::ChatId;
-use crate::codex::{ApiError, ChatRequest, CodexClient, ModelInfo, StreamEvent, TitleRequest};
+use crate::codex::{
+    ApiError, ChatRequest, CodexClient, CompactRequest, ModelInfo, StreamEvent, TitleRequest,
+};
 use crate::tools::files::{FileCall, FileOutput};
 use crate::tools::patch::{self, PatchOutput};
 use crate::tools::shell::{ShellCall, ShellOutput};
@@ -54,6 +56,11 @@ pub enum BackendEvent {
     },
     /// The session is no longer valid.
     SignedOut(String),
+    /// A conversation summary for compaction is ready (or failed).
+    Compacted {
+        id: TaskId,
+        result: Result<String, String>,
+    },
 }
 
 #[derive(Clone)]
@@ -254,6 +261,24 @@ impl Backend {
             });
             emit.send(BackendEvent::Title { chat_id, result });
         });
+    }
+
+    /// Summarizes a conversation in the background; independent of the
+    /// streaming chat. Returns the id its `Compacted` event carries.
+    pub fn summarize_conversation(&mut self, request: CompactRequest) -> TaskId {
+        let id = self.take_id();
+        let client = self.client.clone();
+        let emit = self.emitter.clone();
+        self.rt.spawn(async move {
+            let result = client
+                .summarize_conversation(request)
+                .await
+                .map_err(|e| match e {
+                    ApiError::SignedOut(msg) | ApiError::Message(msg) => msg,
+                });
+            emit.send(BackendEvent::Compacted { id, result });
+        });
+        id
     }
 
     // ---- auth ----

@@ -2,6 +2,8 @@
 
 use serde_json::Value;
 
+use super::usage::Usage;
+
 /// What the app cares about from one streamed reply.
 #[derive(Debug, Clone, PartialEq)]
 pub enum StreamEvent {
@@ -12,6 +14,8 @@ pub enum StreamEvent {
     ItemStarted(Value),
     /// A finished output item (message, reasoning, tool call), kept to replay as context.
     Item(Value),
+    /// Tokens the request used; sent just before `Completed` or `Incomplete`.
+    Usage(Usage),
     /// The reply finished normally.
     Completed,
     /// The reply stopped early; carries the server's reason (e.g. `max_output_tokens`).
@@ -60,11 +64,23 @@ impl SseDecoder {
     }
 }
 
-/// Interprets one payload. `Ok(None)` means it carries nothing to show.
-pub fn parse_payload(data: &str) -> Result<Option<StreamEvent>, String> {
+/// Interprets one payload: no events when it carries nothing to show, and a
+/// `Usage` event ahead of the terminal one when the server reports usage.
+pub fn parse_payload(data: &str) -> Result<Vec<StreamEvent>, String> {
     let Ok(v) = serde_json::from_str::<Value>(data) else {
-        return Ok(None);
+        return Ok(Vec::new());
     };
+    let event = parse_event(&v)?;
+    let usage = event
+        .as_ref()
+        .filter(|e| e.is_terminal())
+        .and_then(|_| Usage::from_response(&v["response"]))
+        .map(StreamEvent::Usage);
+    Ok(usage.into_iter().chain(event).collect())
+}
+
+/// The one event a payload stands for, if any.
+fn parse_event(v: &Value) -> Result<Option<StreamEvent>, String> {
     let delta = || {
         v["delta"]
             .as_str()
@@ -101,7 +117,7 @@ pub fn parse_payload(data: &str) -> Result<Option<StreamEvent>, String> {
             );
         }
         "error" => {
-            return Err(message(&v)
+            return Err(message(v)
                 .or_else(|| message(&v["error"]))
                 .unwrap_or_else(|| "The server reported an error.".into()));
         }
@@ -138,7 +154,7 @@ mod tests {
 
     #[test]
     fn maps_response_events() {
-        let p = |s: &str| parse_payload(s).unwrap();
+        let p = |s: &str| parse_payload(s).unwrap().pop();
         assert_eq!(
             p(r#"{"type":"response.output_text.delta","delta":"Hi"}"#),
             Some(StreamEvent::Text("Hi".into()))
@@ -174,6 +190,42 @@ mod tests {
             ),
             Some(StreamEvent::Incomplete("max output tokens".into()))
         );
+    }
+
+    #[test]
+    fn reports_usage_before_finishing() {
+        let events = parse_payload(
+            r#"{"type":"response.completed","response":{"usage":{"input_tokens":90,
+            "input_tokens_details":{"cached_tokens":64},"output_tokens":10,
+            "output_tokens_details":{"reasoning_tokens":4},"total_tokens":100}}}"#,
+        )
+        .unwrap();
+        let StreamEvent::Usage(usage) = &events[0] else {
+            panic!("expected usage first, got {events:?}");
+        };
+        assert_eq!(
+            (
+                usage.input_tokens,
+                usage.cached_input_tokens,
+                usage.reasoning_tokens
+            ),
+            (90, 64, 4)
+        );
+        assert_eq!(usage.context_tokens, 100);
+        assert_eq!(events[1], StreamEvent::Completed);
+
+        let events = parse_payload(
+            r#"{"type":"response.incomplete","response":{"usage":{"input_tokens":5,"output_tokens":1},
+            "incomplete_details":{"reason":"max_output_tokens"}}}"#,
+        )
+        .unwrap();
+        assert!(matches!(events[0], StreamEvent::Usage(_)));
+        assert!(events[1].is_terminal());
+        // Usage only matters at the end of a reply.
+        let events =
+            parse_payload(r#"{"type":"response.created","response":{"usage":{"input_tokens":5}}}"#)
+                .unwrap();
+        assert!(events.is_empty());
     }
 
     #[test]

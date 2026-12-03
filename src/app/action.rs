@@ -33,4 +33,7 @@ pub enum Action {
     ReloadModels,
     /// Light or dark; `None` follows the system.
     SetTheme(Option<eframe::egui::Theme>),
+    // Context
+    /// Summarize the open chat so far, so the summary replaces it in the model's context.
+    CompactConversation,
 }

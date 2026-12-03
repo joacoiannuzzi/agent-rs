@@ -63,6 +63,8 @@ src/
     store.rs         one JSON file per chat
   codex/
     input.rs         conversation to Responses API input items
+    compact.rs       conversation summaries that replace older messages
+    usage.rs         token usage per reply
     client.rs        /responses streaming and /models against chatgpt.com/backend-api/codex
     sse.rs           server-sent events decoding
     models.rs        model list parsing
@@ -73,6 +75,7 @@ src/
   app/
     mod.rs           AgentApp: state, events, actions
     agent.rs         agent loop: model rounds, tool approval, results
+    context.rs       token usage, context meter, compaction
     action.rs        actions views emit
     state.rs         login, models, composer state
     theme.rs         colors, fonts, spacing
@@ -120,6 +123,18 @@ effort). Right-click a chat in the sidebar, or click its `…` button or the tit
 header, to pin, rename, copy it as Markdown or delete it (deleting asks first). Pinned chats
 stay at the top. The search box above the list (⌘K / Ctrl+K) filters chats by title and
 message text; Escape clears it. Chats stay on disk after signing out.
+
+## Context
+
+Each finished reply shows the tokens it used (hover for cached and reasoning tokens). The
+ring beside the model picker shows how full the model's context window was at the latest
+reply; it turns amber at 75% and red at 90%. The window comes from the model list
+(`context_window` scaled by `effective_context_window_percent`, as the Codex CLI does), or a
+per-model fallback in `codex/models.rs`. Click the ring to **Compact conversation**: the model
+writes a handoff summary that replaces the older messages in what it is sent next (the
+transcript keeps them, with an *Earlier messages summarized* divider). Sending compacts
+automatically first once the latest reply passed 85% of the window. The summary is saved
+with the chat.
 
 ## Caveat
 
