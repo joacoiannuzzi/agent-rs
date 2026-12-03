@@ -2,6 +2,7 @@
 
 mod action;
 mod agent;
+mod settings_ui;
 mod state;
 mod theme;
 mod views;
@@ -53,6 +54,7 @@ pub struct AgentApp {
     notice: Option<String>,
     composer: Composer,
     md_cache: CommonMarkCache,
+    settings_ui: settings_ui::SettingsUi,
 }
 
 impl AgentApp {
@@ -88,6 +90,7 @@ impl AgentApp {
                 focus: true,
             },
             md_cache: CommonMarkCache::default(),
+            settings_ui: settings_ui::SettingsUi::default(),
         }
     }
 
@@ -251,6 +254,14 @@ impl AgentApp {
             Action::SelectEffort(effort) => self.settings.effort = Some(effort),
             Action::ReloadModels => self.reload_models(),
             Action::SetTheme(theme) => self.settings.theme = theme,
+            Action::OpenSettings => self.set_settings_open(true),
+            Action::CloseSettings => self.set_settings_open(false),
+            Action::SetZoom(zoom) => self.set_zoom(zoom),
+            Action::SetNotifications(on) => self.set_notifications(on),
+            Action::ExportChat(id, format) => self.export_chat(&id, format),
+            Action::ImportChat => self.import_chat(),
+            Action::RevealChatsFolder => self.reveal_chats_folder(),
+            Action::CloseAlert => self.close_alert(),
         }
     }
 
@@ -395,15 +406,17 @@ impl eframe::App for AgentApp {
         window_buttons::center(ui.ctx(), frame, theme::BAR_HEIGHT);
         #[cfg(not(target_os = "macos"))]
         let _ = frame;
+        let attention = self.attention();
         for event in self.backend.poll() {
             self.handle_event(event);
         }
+        self.notify_changes(ui.ctx(), attention);
         let preference = theme_preference(self.settings.theme);
         if ui.ctx().options(|o| o.theme_preference) != preference {
             ui.ctx().set_theme(preference);
         }
 
-        let actions = match self.account.clone() {
+        let mut actions = match self.account.clone() {
             Some(account) => {
                 let mut actions = self.chat_ui(ui, &account);
                 if self.confirm_bypass {
@@ -422,6 +435,7 @@ impl eframe::App for AgentApp {
                 actions
             }
         };
+        actions.extend(self.settings_frame(ui.ctx()));
         for action in actions {
             self.apply(action);
         }

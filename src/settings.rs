@@ -9,6 +9,10 @@ pub struct Settings {
     pub sidebar_open: bool,
     /// Light or dark; `None` follows the system.
     pub theme: Option<eframe::egui::Theme>,
+    /// Text size, as an egui zoom factor (1.0 is 100%).
+    pub zoom: f32,
+    /// Notify when a reply finishes or a command needs approval while the window is in the background.
+    pub notifications: bool,
 }
 
 impl Default for Settings {
@@ -18,6 +22,8 @@ impl Default for Settings {
             effort: None,
             sidebar_open: true,
             theme: None,
+            zoom: 1.0,
+            notifications: true,
         }
     }
 }

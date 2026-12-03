@@ -33,4 +33,19 @@ pub enum Action {
     ReloadModels,
     /// Light or dark; `None` follows the system.
     SetTheme(Option<eframe::egui::Theme>),
+
+    // Sidebar & settings
+    OpenSettings,
+    CloseSettings,
+    /// Text size as a zoom factor; clamped to the allowed range.
+    SetZoom(f32),
+    SetNotifications(bool),
+    /// Save a chat to a file the user picks.
+    ExportChat(String, crate::chats::ExportFormat),
+    /// Pick a JSON export and add it as a new chat.
+    ImportChat,
+    /// Show the folder chats are saved in.
+    RevealChatsFolder,
+    /// Close the error dialog.
+    CloseAlert,
 }

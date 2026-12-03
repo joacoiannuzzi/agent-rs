@@ -1,11 +1,16 @@
 //! Saved chats: each one is a conversation plus a title and timestamps.
 
+mod export;
+mod groups;
 mod store;
 
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+pub use self::export::{ExportFormat, read_export};
+pub use self::groups::{group_by_date, local_day, local_today};
 pub use self::store::ChatStore;
 use crate::conversation::{Conversation, Part, Role, Status, ToolKind};
 use crate::fs_util::random_hex;
@@ -134,7 +139,7 @@ impl Chats {
     /// Starts a chat titled after its first message. Not saved until `save`.
     pub fn create(&mut self, first_message: &str) -> ChatId {
         let now = now();
-        let id = format!("{now}-{}", random_hex(4));
+        let id = new_id(now);
         self.chats.insert(
             0,
             Chat {
@@ -174,6 +179,11 @@ impl Chats {
         }
     }
 
+    /// The folder chats are saved in, if they are saved at all.
+    pub fn dir(&self) -> Option<&Path> {
+        self.store.as_ref().map(ChatStore::dir)
+    }
+
     pub fn save(&self, id: &str) -> Result<(), String> {
         match (&self.store, self.get(id)) {
             (Some(store), Some(chat)) => store.save(chat),
@@ -188,6 +198,11 @@ impl Chats {
             None => Ok(()),
         }
     }
+}
+
+/// A new chat id: the creation time plus random hex, safe as a file name.
+fn new_id(now: u64) -> ChatId {
+    format!("{now}-{}", random_hex(4))
 }
 
 fn now() -> u64 {
