@@ -67,4 +67,10 @@ pub enum Action {
     AlwaysAllowTool(String),
     /// Forget the commands always allowed in the open chat.
     ClearAllowedCommands,
+
+    // Composer
+    /// Send a message with files attached; `Send` is text only.
+    SendWithAttachments(String, Vec<crate::attachment::Attachment>),
+    /// Open the file picker to attach files to the composer.
+    PickAttachments,
 }

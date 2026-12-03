@@ -1,3 +1,8 @@
+use std::sync::Arc;
+
+use eframe::egui;
+
+use super::composer_state::{PendingAttachment, PromptHistory};
 use crate::codex::ModelInfo;
 
 pub enum LoginState {
@@ -42,4 +47,8 @@ pub struct Search {
 pub struct Composer {
     pub text: String,
     pub focus: bool,
+    pub history: PromptHistory,
+    pub attachments: Vec<PendingAttachment>,
+    /// The text as last laid out, to tell which line the cursor is on.
+    pub galley: Option<Arc<egui::Galley>>,
 }

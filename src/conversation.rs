@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::attachment::Attachment;
 use crate::codex::Usage;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -144,6 +145,9 @@ pub struct Message {
     /// Tokens the reply used, as the server reported (assistant turns only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
+    /// Files the user attached (user messages only).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<Attachment>,
     // Chats saved before messages had parts.
     #[serde(default, skip_serializing, rename = "text")]
     legacy_text: String,
@@ -159,6 +163,7 @@ impl Message {
             items: Vec::new(),
             status,
             usage: None,
+            attachments: Vec::new(),
             legacy_text: String::new(),
             legacy_reasoning: String::new(),
         }
@@ -346,6 +351,14 @@ impl Conversation {
             vec![Part::Text(text)],
             Status::Done,
         ));
+    }
+
+    /// A user message with files attached.
+    pub fn push_user_with(&mut self, text: String, attachments: Vec<Attachment>) {
+        self.push_user(text);
+        if let Some(message) = self.messages.last_mut() {
+            message.attachments = attachments;
+        }
     }
 
     pub fn start_reply(&mut self) {

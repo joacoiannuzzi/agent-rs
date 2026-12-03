@@ -2,6 +2,7 @@
 
 mod action;
 mod agent;
+mod composer_state;
 mod context;
 mod settings_ui;
 mod state;
@@ -93,8 +94,8 @@ impl AgentApp {
             blank: Conversation::default(),
             notice: (!errors.is_empty()).then(|| errors.join("\n")),
             composer: Composer {
-                text: String::new(),
                 focus: true,
+                ..Composer::default()
             },
             md_cache: CommonMarkCache::default(),
             settings_ui: settings_ui::SettingsUi::default(),
@@ -280,12 +281,15 @@ impl AgentApp {
             Action::RevealWorkdir(dir) => self.reveal_workdir(&dir),
             Action::AlwaysAllowTool(call_id) => self.always_allow_tool(&call_id),
             Action::ClearAllowedCommands => self.clear_allowed_commands(),
+            Action::SendWithAttachments(text, files) => self.send_with_attachments(text, files),
+            Action::PickAttachments => self.pick_attachments(),
         }
     }
 
     fn open_chat(&mut self, id: Option<ChatId>) {
         self.current = id;
         self.composer.focus = true;
+        self.composer.history.reset();
     }
 
     fn persist(&mut self, id: &str) {
@@ -323,6 +327,9 @@ impl AgentApp {
             actions.push(Action::FocusSearch);
         }
         actions.extend(self.approval_shortcut(ui.ctx()));
+        if self.escape_stops_reply(ui.ctx()) {
+            actions.push(Action::Stop);
+        }
         let palette = theme::palette(ui.visuals());
 
         if self.settings.sidebar_open {
@@ -386,6 +393,11 @@ impl AgentApp {
                     models: &self.models,
                     settings: &self.settings,
                     bypass_permissions: self.bypass_permissions,
+                    messages: self
+                        .current
+                        .as_deref()
+                        .and_then(|id| self.chats.get(id))
+                        .map_or(&[], |chat| chat.conversation.messages()),
                 };
                 actions.extend(views::composer::show(ui, &mut self.composer, props));
             });

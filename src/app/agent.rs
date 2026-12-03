@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use super::AgentApp;
+use crate::attachment::Attachment;
 use crate::codex::{ChatRequest, StreamEvent, TitleRequest, conversation_input};
 use crate::conversation::{Message, Part, Status, ToolKind, ToolRun, ToolState, WebSearch};
 use crate::tools;
@@ -23,8 +24,15 @@ const DENIED_PATCH: &str = "The user declined to apply this patch.";
 
 impl AgentApp {
     pub(super) fn send(&mut self, text: String) {
+        self.send_with_attachments(text, Vec::new());
+    }
+
+    pub(super) fn send_with_attachments(&mut self, text: String, attachments: Vec<Attachment>) {
         let text = text.trim().to_owned();
-        if text.is_empty() || self.current_model().is_none() || self.is_current_streaming() {
+        if (text.is_empty() && attachments.is_empty())
+            || self.current_model().is_none()
+            || self.is_current_streaming()
+        {
             return;
         }
         // One turn runs at a time: sending here stops a turn in another chat.
@@ -32,12 +40,15 @@ impl AgentApp {
 
         let id = match &self.current {
             Some(id) if self.chats.get(id).is_some() => id.clone(),
-            _ => self.create_chat(&text),
+            _ => self.create_chat(match attachments.first() {
+                Some(file) if text.is_empty() => &file.name,
+                _ => &text,
+            }),
         };
         let Some(chat) = self.chats.get_mut(&id) else {
             return;
         };
-        chat.conversation.push_user(text);
+        chat.conversation.push_user_with(text, attachments);
         chat.conversation.start_reply();
         self.chats.touch(&id);
         self.persist(&id);

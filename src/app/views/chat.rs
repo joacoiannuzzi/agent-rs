@@ -105,6 +105,7 @@ fn user_message(ui: &mut egui::Ui, message: &Message) {
             .show(ui, |ui| {
                 ui.set_max_width(max_width);
                 ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                    super::attachments::message_chips(ui, &message.attachments);
                     ui.add(egui::Label::new(message.text()).selectable(true).wrap());
                 });
             });

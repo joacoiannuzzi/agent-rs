@@ -1,10 +1,14 @@
+use std::path::PathBuf;
+use std::sync::Arc;
+
 use eframe::egui::{self, CornerRadius, Margin, RichText, vec2};
 
-use super::centered_column;
 use super::sidebar::title_case;
+use super::{attachments, centered_column};
 use crate::app::action::Action;
 use crate::app::state::{Composer, ModelsState};
-use crate::app::theme;
+use crate::app::theme::{self, Icon};
+use crate::conversation::Message;
 use crate::settings::Settings;
 
 pub struct ComposerProps<'a> {
@@ -15,6 +19,13 @@ pub struct ComposerProps<'a> {
     pub models: &'a ModelsState,
     pub settings: &'a Settings,
     pub bypass_permissions: bool,
+    /// The open chat's messages, for prompt history.
+    pub messages: &'a [Message],
+}
+
+/// The composer's text field.
+pub fn input_id() -> egui::Id {
+    egui::Id::unique("composer_input")
 }
 
 pub fn show(
@@ -23,7 +34,9 @@ pub fn show(
     props: ComposerProps<'_>,
 ) -> Option<Action> {
     let mut action = None;
-    let input_id = egui::Id::unique("composer_input");
+    let input_id = input_id();
+    take_dropped_and_pasted(ui, composer);
+    composer.browse_history(ui, props.messages);
 
     // Enter sends; Shift+Enter falls through to the text edit as a newline.
     // `consume_key` ignores extra Shift, so Shift is checked here first.
@@ -38,34 +51,41 @@ pub fn show(
             .fill(theme::surface(ui.visuals()))
             .stroke(theme::border(ui.visuals()))
             .corner_radius(CornerRadius::same(16))
-            .inner_margin(Margin {
-                left: 16,
-                right: 8,
-                top: 8,
-                bottom: 8,
-            })
+            .inner_margin(Margin::same(8))
             .show(ui, |ui| {
+                if !composer.attachments.is_empty()
+                    && let Some(index) = attachments::composer_chips(ui, &mut composer.attachments)
+                {
+                    composer.attachments.remove(index);
+                }
                 ui.horizontal(|ui| {
                     let button_size = 32.0;
+                    if theme::icon_button(ui, Icon::Plus, button_size)
+                        .on_hover_text("Attach files")
+                        .clicked()
+                    {
+                        action = Some(Action::PickAttachments);
+                    }
                     // Pad one line of text to the button's height, so the two line up.
                     // (`TextEdit::margin` is ignored once a frame is set, so the frame carries it.)
                     let row = ui.text_style_height(&egui::TextStyle::Body);
                     let pad = ((button_size - row) / 2.0).max(0.0);
-                    let edit = ui.add(
-                        egui::TextEdit::multiline(&mut composer.text)
-                            .id(input_id)
-                            .frame(egui::Frame::NONE.inner_margin(Margin {
-                                left: 0,
-                                right: 0,
-                                top: pad.round() as i8,
-                                bottom: pad.round() as i8,
-                            }))
-                            .desired_rows(1)
-                            .hint_text(
-                                RichText::new("Message agent-rs").color(theme::muted(ui.visuals())),
-                            )
-                            .desired_width(ui.available_width() - button_size - 8.0),
-                    );
+                    let output = egui::TextEdit::multiline(&mut composer.text)
+                        .id(input_id)
+                        .frame(egui::Frame::NONE.inner_margin(Margin {
+                            left: 0,
+                            right: 0,
+                            top: pad.round() as i8,
+                            bottom: pad.round() as i8,
+                        }))
+                        .desired_rows(1)
+                        .hint_text(
+                            RichText::new("Message agent-rs").color(theme::muted(ui.visuals())),
+                        )
+                        .desired_width(ui.available_width() - button_size - 8.0)
+                        .show(ui);
+                    composer.galley = Some(output.galley.clone());
+                    let edit = output.response.response;
                     if composer.focus {
                         edit.request_focus();
                         composer.focus = false;
@@ -73,17 +93,18 @@ pub fn show(
 
                     if props.busy {
                         if round_button(ui, "■", button_size, true)
-                            .on_hover_text("Stop")
+                            .on_hover_text("Stop (Esc)")
                             .clicked()
                         {
                             action = Some(Action::Stop);
                         }
                     } else {
-                        let can_send = props.ready && !composer.text.trim().is_empty();
+                        let can_send = props.ready
+                            && (!composer.text.trim().is_empty() || composer.has_attachments());
                         let send =
                             round_button(ui, "↑", button_size, can_send).on_hover_text("Send");
                         if can_send && (send.clicked() || enter) {
-                            action = Some(Action::Send(std::mem::take(&mut composer.text)));
+                            action = Some(send_action(composer));
                         }
                     }
                 });
@@ -112,6 +133,77 @@ pub fn show(
             );
     });
     action
+}
+
+/// Empties the composer into a send action.
+fn send_action(composer: &mut Composer) -> Action {
+    composer.history.reset();
+    let text = std::mem::take(&mut composer.text);
+    let files = composer.take_attachments();
+    if files.is_empty() {
+        Action::Send(text)
+    } else {
+        Action::SendWithAttachments(text, files)
+    }
+}
+
+/// Attaches files dropped on the window and images pasted while the composer
+/// (or nothing else) has focus, and shows a hint while files hover the window.
+fn take_dropped_and_pasted(ui: &egui::Ui, composer: &mut Composer) {
+    let (dropped, hovering): (Vec<PathBuf>, bool) = ui.input(|i| {
+        (
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_path_buf())
+                .collect(),
+            !i.raw.hovered_files.is_empty(),
+        )
+    });
+    for path in &dropped {
+        composer.attach_path(path);
+    }
+    if !dropped.is_empty() {
+        composer.focus = true;
+    }
+
+    let focused = ui.memory(|m| m.focused());
+    if focused.is_none() || focused == Some(input_id()) {
+        let images: Vec<Arc<egui::ColorImage>> = ui.input(|i| {
+            i.events
+                .iter()
+                .filter_map(|e| match e {
+                    egui::Event::PasteImage(image) => Some(image.clone()),
+                    _ => None,
+                })
+                .collect()
+        });
+        for image in &images {
+            composer.attach_pasted_image(image);
+        }
+    }
+
+    if hovering {
+        drop_hint(ui.ctx());
+    }
+}
+
+/// Dims the window and says files will be attached.
+fn drop_hint(ctx: &egui::Context) {
+    let painter = ctx.layer_painter(egui::LayerId::new(
+        egui::Order::Foreground,
+        egui::Id::unique("composer_drop_hint"),
+    ));
+    let rect = ctx.content_rect();
+    let p = theme::palette(&ctx.global_style().visuals);
+    painter.rect_filled(rect, CornerRadius::ZERO, p.panel.gamma_multiply(0.85));
+    painter.text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        "Drop files to attach",
+        egui::FontId::proportional(20.0),
+        p.strong,
+    );
 }
 
 /// Model and reasoning effort, laid out right to left.
