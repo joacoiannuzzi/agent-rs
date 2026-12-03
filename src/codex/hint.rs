@@ -4,7 +4,7 @@
 use serde_json::Value;
 
 use super::input::message_item;
-use crate::conversation::{Message, Role, ToolKind};
+use crate::conversation::{Message, Role, ToolKind, ToolState};
 
 /// Developer prompt for hint requests.
 pub const HINT_PROMPT: &str = "You predict what the user of a chat app will type next. You \
@@ -103,7 +103,7 @@ fn message_block(message: &Message) -> Option<String> {
         Role::Assistant => {
             let mut commands: Vec<String> = message
                 .tools()
-                .filter(|run| run.kind == ToolKind::Shell)
+                .filter(|run| matches!(run.kind, ToolKind::Shell | ToolKind::Mcp))
                 .filter_map(|run| run.command.lines().next())
                 .map(|line| clip_middle(line.trim(), COMMAND_CHARS, 0))
                 .take(COMMANDS_LISTED)
@@ -111,12 +111,28 @@ fn message_block(message: &Message) -> Option<String> {
             if message.tools().any(|run| run.kind == ToolKind::Patch) {
                 commands.push("(edited files)".into());
             }
-            if text.is_empty() && commands.is_empty() {
+            // Questions the user already answered, so the hint doesn't ask them again.
+            let answers: Vec<String> = message
+                .tools()
+                .filter(|run| run.kind == ToolKind::Ask && run.state == ToolState::Finished)
+                .map(|run| {
+                    format!(
+                        "(asked the user: {} The user answered: {})",
+                        clip_middle(run.command.trim(), COMMAND_CHARS, 0),
+                        clip_middle(run.output.trim(), COMMAND_CHARS, 0)
+                    )
+                })
+                .collect();
+            if text.is_empty() && commands.is_empty() && answers.is_empty() {
                 return None;
             }
             let mut block = String::from("[Assistant]");
             if !commands.is_empty() {
                 block.push_str(&format!("\n(ran: {})", commands.join("; ")));
+            }
+            for answer in &answers {
+                block.push('\n');
+                block.push_str(answer);
             }
             if !text.is_empty() {
                 block.push('\n');
@@ -370,6 +386,37 @@ mod tests {
         exchange(&mut c, "go", &long);
         let text = hint_transcript(c.messages()).unwrap();
         assert!(text.ends_with("END") && text.contains('…'));
+    }
+
+    #[test]
+    fn transcript_shows_answered_questions() {
+        use crate::conversation::{Part, ToolRun};
+        let mut c = Conversation::default();
+        c.push_user("help me pick".into());
+        c.start_reply();
+        let reply = c.streaming_reply().unwrap();
+        reply.parts.push(Part::Tool(ToolRun {
+            call_id: "q1".into(),
+            name: "ask_user".into(),
+            arguments: "{}".into(),
+            kind: ToolKind::Ask,
+            custom: false,
+            command: "Which language?".into(),
+            workdir: None,
+            state: ToolState::Finished,
+            output: "Rust".into(),
+            exit_code: Some(0),
+            result: Some("The user chose: Rust".into()),
+            auto_approved: false,
+            auto_check: Default::default(),
+        }));
+        reply.push_text("Rust is fast.");
+        c.finish_reply(Status::Done);
+        let text = hint_transcript(c.messages()).unwrap();
+        assert!(
+            text.contains("(asked the user: Which language? The user answered: Rust)"),
+            "{text}"
+        );
     }
 
     #[test]
