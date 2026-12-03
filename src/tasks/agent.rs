@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use crate::chats::AllowedCommand;
 use crate::codex::{ApiError, ChatRequest, CodexClient, ModelInfo, StreamEvent, message_item};
 use crate::permissions::{CallKind, CallReview, PermissionMode, Verdict, classifier};
-use crate::tools::files::FileCall;
+use crate::tools::files::{FileCall, FileOutput};
 use crate::tools::patch::{self, PatchOutput};
 use crate::tools::shell::{self, ShellCall};
 use crate::tools::{self, files};
@@ -197,8 +197,22 @@ impl Call {
         })
     }
 
-    /// Runs the call (if allowed) and returns what the sub-agent is told.
+    /// Runs the call (if allowed) and returns its output for the sub-agent:
+    /// text, or for `view_image` text and the image.
     async fn run(
+        &self,
+        client: &CodexClient,
+        job: &AgentJob,
+        on_update: &impl Fn(Update),
+    ) -> Value {
+        if self.name == files::VIEW_IMAGE && !self.custom {
+            return self.view_image(job, on_update).await;
+        }
+        Value::String(self.run_text(client, job, on_update).await)
+    }
+
+    /// Runs any other call and returns what the sub-agent is told.
+    async fn run_text(
         &self,
         client: &CodexClient,
         job: &AgentJob,
@@ -248,6 +262,24 @@ they are offered.",
                 shell::NAME,
                 patch::NAME
             ),
+        }
+    }
+
+    async fn view_image(&self, job: &AgentJob, on_update: &impl Fn(Update)) -> Value {
+        let call = match FileCall::parse(&self.name, &self.arguments) {
+            Ok(call) => call,
+            Err(error) => return Value::String(error),
+        };
+        let line = call.describe();
+        on_update(Update::Activity(line.clone()));
+        on_update(Update::Log(format!("› {line}")));
+        let dir = job.workdir.clone();
+        let output = tokio::task::spawn_blocking(move || call.run(&dir))
+            .await
+            .unwrap_or_else(|e| FileOutput::error(format!("The tool failed: {e}")));
+        match &output.image {
+            Some(image) => crate::tools::image::output_with_image(&output.for_model(), image),
+            None => Value::String(output.for_model()),
         }
     }
 
@@ -479,7 +511,10 @@ mod tests {
             .filter_map(|t| t["name"].as_str())
             .collect();
         // In Ask mode it can only read.
-        assert_eq!(tools, ["read_files", "list_dir", "grep_files"]);
+        assert_eq!(
+            tools,
+            ["read_files", "list_dir", "grep_files", "view_image"]
+        );
         assert_eq!(first["input"][1]["content"][0]["text"], "p");
 
         let second = requests.recv().await.unwrap();

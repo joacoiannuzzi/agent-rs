@@ -612,6 +612,7 @@ mod tests {
             auto_approved: false,
             auto_check: Default::default(),
             task: None,
+            image: None,
         })
     }
 

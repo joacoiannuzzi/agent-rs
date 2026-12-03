@@ -1,5 +1,6 @@
-//! Read-only file tools: `read_files`, `list_dir` and `grep_files`. They only
-//! read, so they run without asking the user.
+//! Read-only file tools: `read_files`, `list_dir`, `grep_files` and
+//! `view_image` (in `image.rs`). They only read, so they run without asking
+//! the user.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -7,12 +8,15 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::image;
 use super::shell::resolve_dir;
+use crate::attachment::Attachment;
 
 pub const READ_FILES: &str = "read_files";
 pub const LIST_DIR: &str = "list_dir";
 pub const GREP_FILES: &str = "grep_files";
-pub const NAMES: [&str; 3] = [READ_FILES, LIST_DIR, GREP_FILES];
+pub const VIEW_IMAGE: &str = image::NAME;
+pub const NAMES: [&str; 4] = [READ_FILES, LIST_DIR, GREP_FILES, VIEW_IMAGE];
 
 const DEFAULT_READ_LINES: usize = 1000;
 /// Files one `read_files` call may read.
@@ -87,6 +91,7 @@ pub fn specs() -> Vec<Value> {
                 "additionalProperties": false,
             },
         }),
+        image::spec(),
     ]
 }
 
@@ -108,6 +113,10 @@ pub enum FileCall {
         include: Option<String>,
         case_sensitive: bool,
         limit: usize,
+    },
+    /// Shows the model an image (`view_image`).
+    View {
+        path: String,
     },
 }
 
@@ -200,6 +209,9 @@ impl FileCall {
                     limit: count(args.limit, DEFAULT_GREP_MATCHES).min(MAX_GREP_MATCHES),
                 })
             }
+            VIEW_IMAGE => Ok(Self::View {
+                path: image::parse(arguments)?,
+            }),
             _ => Err(format!("`{name}` is not a file tool.")),
         }
     }
@@ -254,6 +266,7 @@ impl FileCall {
                 }
                 line
             }
+            Self::View { path } => format!("View image {path}"),
         }
     }
 
@@ -281,13 +294,24 @@ impl FileCall {
                 *case_sensitive,
                 *limit,
             ),
+            Self::View { path } => {
+                return match image::load(&resolve_dir(Some(path), default_dir)) {
+                    Ok(viewed) => FileOutput {
+                        ok: true,
+                        text: viewed.summary(),
+                        image: Some(viewed.image),
+                    },
+                    Err(text) => FileOutput::error(text),
+                };
+            }
         };
         match result {
-            Ok(text) => FileOutput { ok: true, text },
-            Err(error) => FileOutput {
-                ok: false,
-                text: error,
+            Ok(text) => FileOutput {
+                ok: true,
+                text,
+                image: None,
             },
+            Err(error) => FileOutput::error(error),
         }
     }
 }
@@ -296,9 +320,20 @@ impl FileCall {
 pub struct FileOutput {
     pub ok: bool,
     pub text: String,
+    /// The image `view_image` read, sent to the model with the text.
+    pub image: Option<Attachment>,
 }
 
 impl FileOutput {
+    /// A failed call, with what went wrong.
+    pub fn error(text: String) -> Self {
+        Self {
+            ok: false,
+            text,
+            image: None,
+        }
+    }
+
     pub fn for_model(&self) -> String {
         let text = cut(&self.text, MODEL_OUTPUT_LIMIT);
         if self.ok {

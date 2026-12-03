@@ -506,7 +506,7 @@ mod tests {
         assert_eq!(body["tools"][0]["name"], "exec_command");
         assert_eq!(body["tools"][1]["type"], "custom");
         assert_eq!(body["tools"][2]["name"], "read_files");
-        assert_eq!(body["tools"][5]["type"], "web_search");
+        assert_eq!(body["tools"][6]["type"], "web_search");
         assert_eq!(body["include"], json!(["reasoning.encrypted_content"]));
         assert_eq!(body["parallel_tool_calls"], true);
     }

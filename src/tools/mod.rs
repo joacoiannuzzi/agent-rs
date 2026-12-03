@@ -2,6 +2,7 @@
 
 pub mod ask;
 pub mod files;
+pub mod image;
 pub mod patch;
 pub mod plan;
 pub mod shell;

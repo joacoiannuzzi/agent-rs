@@ -412,6 +412,7 @@ mod tests {
             auto_approved: false,
             auto_check: Default::default(),
             task: None,
+            image: None,
         }));
         reply.push_text("Rust is fast.");
         c.finish_reply(Status::Done);

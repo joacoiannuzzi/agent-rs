@@ -49,7 +49,8 @@ pub enum ToolKind {
     Shell,
     /// Applies the patch in `command`.
     Patch,
-    /// Reads files (`read_files`, `list_dir`, `grep_files`); runs without asking.
+    /// Reads files (`read_files`, `list_dir`, `grep_files`, `view_image`);
+    /// runs without asking.
     Read,
     /// Updates the task plan shown above the composer (`update_plan`).
     Plan,
@@ -104,6 +105,10 @@ pub struct ToolRun {
     /// `agent-2`), if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<String>,
+    /// The image a `view_image` call read; sent to the model with the call's
+    /// output (see `tools::image`) and shown on its card.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<Box<Attachment>>,
 }
 
 impl ToolRun {
@@ -535,6 +540,7 @@ mod tests {
             auto_approved: false,
             auto_check: Default::default(),
             task: None,
+            image: None,
         })
     }
 

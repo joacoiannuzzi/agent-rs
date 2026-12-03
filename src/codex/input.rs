@@ -39,7 +39,12 @@ pub fn message_input(message: &Message) -> Vec<Value> {
                     vec![message_item("assistant", &text)]
                 }
             } else {
-                message.items.iter().filter_map(replay_item).collect()
+                message
+                    .items
+                    .iter()
+                    .filter_map(replay_item)
+                    .map(|item| crate::tools::image::with_tool_image(item, message))
+                    .collect()
             }
         }
     }
