@@ -12,8 +12,10 @@ use tokio::task::JoinHandle;
 use crate::auth::{Account, AuthStore};
 use crate::chats::ChatId;
 use crate::codex::{
-    ApiError, ChatRequest, CodexClient, CompactRequest, ModelInfo, StreamEvent, TitleRequest,
+    ApiError, ChatRequest, CodexClient, CompactRequest, ModelInfo, SideRequest, StreamEvent,
+    TitleRequest,
 };
+use crate::permissions::{Decision, classifier};
 use crate::tools::files::{FileCall, FileOutput};
 use crate::tools::patch::{self, PatchOutput};
 use crate::tools::shell::{ShellCall, ShellOutput};
@@ -61,6 +63,12 @@ pub enum BackendEvent {
     },
     /// The session is no longer valid.
     SignedOut(String),
+    /// Auto mode's classifier decided about a waiting tool call (or failed).
+    Reviewed {
+        id: TaskId,
+        call_id: String,
+        result: Result<Decision, String>,
+    },
     /// A conversation summary for compaction is ready (or failed).
     Compacted {
         id: TaskId,
@@ -99,7 +107,8 @@ pub struct Backend {
     client: Arc<CodexClient>,
     next_id: TaskId,
     chat: Option<Task>,
-    /// Commands started for the current turn; aborting one kills its process.
+    /// Commands and Auto-mode checks started for the current turn; aborting
+    /// one kills its process.
     tools: Vec<JoinHandle<()>>,
     login: Option<LoginTask>,
 }
@@ -248,6 +257,31 @@ impl Backend {
         });
         self.tools.retain(|task| !task.is_finished());
         self.tools.push(handle);
+    }
+
+    /// Asks the classifier whether a waiting tool call can run without asking,
+    /// giving up after `classifier::TIMEOUT`. Stopping the turn cancels it.
+    /// Returns the id its `Reviewed` event carries.
+    pub fn review_call(&mut self, call_id: String, request: SideRequest) -> TaskId {
+        let id = self.take_id();
+        let client = self.client.clone();
+        let emit = self.emitter.clone();
+        let handle = self.rt.spawn(async move {
+            let result =
+                match tokio::time::timeout(classifier::TIMEOUT, client.complete(request)).await {
+                    Ok(Ok(text)) => classifier::parse_decision(&text),
+                    Ok(Err(ApiError::SignedOut(e) | ApiError::Message(e))) => Err(e),
+                    Err(_) => Err("It took too long.".into()),
+                };
+            emit.send(BackendEvent::Reviewed {
+                id,
+                call_id,
+                result,
+            });
+        });
+        self.tools.retain(|task| !task.is_finished());
+        self.tools.push(handle);
+        id
     }
 
     // ---- models ----

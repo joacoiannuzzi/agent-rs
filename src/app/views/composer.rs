@@ -10,6 +10,7 @@ use crate::app::action::Action;
 use crate::app::state::{Composer, ModelsState};
 use crate::app::theme::{self, Icon};
 use crate::conversation::Message;
+use crate::permissions::PermissionMode;
 use crate::settings::Settings;
 
 pub struct ComposerProps<'a> {
@@ -19,7 +20,7 @@ pub struct ComposerProps<'a> {
     pub ready: bool,
     pub models: &'a ModelsState,
     pub settings: &'a Settings,
-    pub bypass_permissions: bool,
+    pub permission_mode: PermissionMode,
     /// The open chat's messages, for prompt history.
     pub messages: &'a [Message],
 }
@@ -135,7 +136,7 @@ pub fn show(
                 },
                 |ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
-                    permissions_picker(ui, props.bypass_permissions, &mut action);
+                    permissions_picker(ui, props.permission_mode, &mut action);
                     model_picker(ui, &props, &mut action);
                     super::context_meter::show(ui, &mut action);
                 },
@@ -280,28 +281,50 @@ fn model_picker(ui: &mut egui::Ui, props: &ComposerProps<'_>, action: &mut Optio
     }
 }
 
-/// Whether commands need approval; picking Bypass asks for confirmation first.
-fn permissions_picker(ui: &mut egui::Ui, bypass: bool, action: &mut Option<Action>) {
+/// How commands get approved; picking Bypass asks for confirmation first.
+fn permissions_picker(ui: &mut egui::Ui, mode: PermissionMode, action: &mut Option<Action>) {
+    const MODES: [(PermissionMode, &str, &str); 3] = [
+        (
+            PermissionMode::Ask,
+            "Ask before commands",
+            "You approve each command before it runs.",
+        ),
+        (
+            PermissionMode::Auto,
+            "Auto-approve safe commands",
+            "Read-only commands run at once. A fast model checks the rest: what looks safe \
+             and fits your request runs, everything else waits for you.",
+        ),
+        (
+            PermissionMode::Bypass,
+            "Bypass permissions",
+            "Commands run without asking.",
+        ),
+    ];
     let warn = ui.visuals().warn_fg_color;
-    let text = if bypass {
-        RichText::new("⚠ Bypass permissions").strong().color(warn)
-    } else {
-        RichText::new("Ask before commands")
+    let text = match mode {
+        PermissionMode::Ask => RichText::new("Ask before commands"),
+        PermissionMode::Auto => RichText::new("Auto-approve"),
+        PermissionMode::Bypass => RichText::new("⚠ Bypass permissions").strong().color(warn),
     };
-    let response = theme::dropdown_button(ui, text, 220.0).on_hover_text(if bypass {
-        "Commands run without asking."
-    } else {
-        "You approve each command before it runs."
-    });
+    let hover = MODES.iter().find(|(m, ..)| *m == mode).map_or("", |m| m.2);
+    let response = theme::dropdown_button(ui, text, 220.0).on_hover_text(hover);
     egui::Popup::menu(&response)
         .align(egui::RectAlign::TOP_END)
         .show(|ui| {
-            ui.set_min_width(200.0);
-            if theme::menu_item(ui, None, "Ask before commands", !bypass).clicked() && bypass {
-                *action = Some(Action::SetBypassPermissions(false));
-            }
-            if theme::menu_item(ui, None, "Bypass permissions", bypass).clicked() && !bypass {
-                *action = Some(Action::AskBypassPermissions);
+            ui.set_min_width(220.0);
+            for (choice, label, hint) in MODES {
+                let selected = choice == mode;
+                if theme::menu_item(ui, None, label, selected)
+                    .on_hover_text(hint)
+                    .clicked()
+                    && !selected
+                {
+                    *action = Some(match choice {
+                        PermissionMode::Bypass => Action::AskBypassPermissions,
+                        choice => Action::SetPermissionMode(choice),
+                    });
+                }
             }
         });
 }

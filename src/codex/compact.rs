@@ -162,6 +162,7 @@ mod tests {
             exit_code: Some(0),
             result: Some("x".repeat(5000)),
             auto_approved: false,
+            auto_check: Default::default(),
         }));
         reply.push_text("Done.");
         c.finish_reply(Status::Done);

@@ -24,8 +24,11 @@ pub enum Action {
     DenyTool(String),
     /// Open the dialog that confirms bypass mode.
     AskBypassPermissions,
-    SetBypassPermissions(bool),
+    /// Switch to Ask, Auto or (once confirmed) Bypass.
+    SetPermissionMode(crate::permissions::PermissionMode),
     CancelBypassPermissions,
+    /// The model Auto mode checks calls with; `None` picks one.
+    SetClassifierModel(Option<String>),
     /// Put text in the composer without sending it.
     Prefill(String),
     SelectModel(String),

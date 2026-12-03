@@ -3,6 +3,8 @@
 //! invalid), the results go back to the model in the next round. The turn ends
 //! when a round calls no tools.
 
+mod auto;
+
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
@@ -11,6 +13,7 @@ use super::AgentApp;
 use crate::attachment::Attachment;
 use crate::codex::{ChatRequest, StreamEvent, TitleRequest, conversation_input};
 use crate::conversation::{Message, Part, Status, ToolKind, ToolRun, ToolState, WebSearch};
+use crate::permissions::PermissionMode;
 use crate::tools;
 use crate::tools::files::{self, FileCall, FileOutput};
 use crate::tools::patch::{self, PatchOutput};
@@ -118,9 +121,18 @@ impl AgentApp {
                 match pending {
                     // Reading never needs approval.
                     Some((call_id, ToolKind::Read)) => self.run_tool(&call_id, false),
-                    Some((call_id, _)) if self.bypass_permissions => self.run_tool(&call_id, true),
-                    Some((_, ToolKind::Shell)) => self.run_allowed_tools(),
-                    _ => {}
+                    Some((call_id, _)) if self.permission_mode == PermissionMode::Bypass => {
+                        self.run_tool(&call_id, true)
+                    }
+                    Some((call_id, kind)) => {
+                        if kind == ToolKind::Shell {
+                            self.run_allowed_tools();
+                        }
+                        if self.permission_mode == PermissionMode::Auto {
+                            self.review_tool(&call_id);
+                        }
+                    }
+                    None => {}
                 }
             }
             StreamEvent::Usage(usage) => self.on_usage(usage),
@@ -204,12 +216,14 @@ impl AgentApp {
         }
     }
 
-    /// Turns bypass mode on or off. Turning it on also runs commands that are
-    /// already waiting for approval.
-    pub(super) fn set_bypass_permissions(&mut self, on: bool) {
-        self.bypass_permissions = on;
-        if !on {
-            return;
+    /// Switches the permission mode. Calls already waiting for approval run
+    /// when switching to Bypass, and get checked when switching to Auto.
+    pub(super) fn set_permission_mode(&mut self, mode: PermissionMode) {
+        self.permission_mode = mode;
+        match mode {
+            PermissionMode::Ask => return,
+            PermissionMode::Auto => return self.review_waiting_tools(),
+            PermissionMode::Bypass => {}
         }
         let waiting: Vec<String> = self
             .streaming_reply()
@@ -430,12 +444,7 @@ impl AgentApp {
 
     /// Facts about this machine for the system prompt; `workdir` is the chat's folder.
     fn environment(&self, workdir: &Path) -> String {
-        let approval = if self.bypass_permissions {
-            "off. Commands and patches run as soon as you call the tool, without the user seeing \
-them first, so be careful with anything that changes files or settings"
-        } else {
-            "on. The user sees each command and patch and approves it before it runs"
-        };
+        let approval = self.permission_mode.environment_note();
         format!(
             "Environment:\n- Operating system: {}\n- Shell: {}\n- Default working directory: {} \
 (the folder the user chose for this chat; commands and relative paths start here)\n\
@@ -486,6 +495,7 @@ fn tool_run_from(item: &Value) -> Option<ToolRun> {
         exit_code: None,
         result: None,
         auto_approved: false,
+        auto_check: Default::default(),
         name,
         arguments,
     };

@@ -1,3 +1,5 @@
+mod auto_mode;
+
 use std::path::Path;
 
 use eframe::egui::{self, Align, CornerRadius, Layout, Margin, RichText, Sense, Theme, pos2, vec2};
@@ -243,6 +245,9 @@ fn chats(ui: &mut egui::Ui, props: &SettingsProps<'_>, actions: &mut Vec<Action>
         ui,
         "Used for new messages in every chat. You can also change it next to the message box.",
     );
+    ui.add_space(14.0);
+
+    auto_mode::show(ui, props, actions);
     ui.add_space(14.0);
 
     heading(ui, "Import and export");

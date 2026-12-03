@@ -2,6 +2,7 @@ use eframe::egui::{self, Align, Color32, CornerRadius, Layout, Margin, RichText,
 
 use crate::app::action::Action;
 use crate::app::theme;
+use crate::permissions::PermissionMode;
 
 /// Asks the user to confirm before commands run without approval.
 pub fn show(ctx: &egui::Context) -> Option<Action> {
@@ -43,7 +44,7 @@ pub fn show(ctx: &egui::Context) -> Option<Action> {
                     .corner_radius(CornerRadius::same(10))
                     .min_size(vec2(0.0, 34.0));
                     if ui.add(confirm).clicked() {
-                        action = Some(Action::SetBypassPermissions(true));
+                        action = Some(Action::SetPermissionMode(PermissionMode::Bypass));
                     }
                     let cancel = egui::Button::new("Cancel")
                         .corner_radius(CornerRadius::same(10))

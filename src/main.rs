@@ -8,6 +8,7 @@ mod chats;
 mod codex;
 mod conversation;
 mod fs_util;
+mod permissions;
 mod settings;
 mod tools;
 

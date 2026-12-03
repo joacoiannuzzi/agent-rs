@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 
 use crate::attachment::Attachment;
 use crate::codex::Usage;
+use crate::permissions::AutoCheck;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Role {
@@ -75,9 +76,13 @@ pub struct ToolRun {
     /// What the model is told about the result, once there is one.
     #[serde(default)]
     pub result: Option<String>,
-    /// Ran without asking because permissions were bypassed.
+    /// Ran without asking: permissions were bypassed, Auto mode allowed it,
+    /// or the chat always allows the command.
     #[serde(default)]
     pub auto_approved: bool,
+    /// What Auto mode made of the call, if it checked it.
+    #[serde(default, skip_serializing_if = "AutoCheck::is_empty")]
+    pub auto_check: AutoCheck,
 }
 
 impl ToolRun {
@@ -486,6 +491,7 @@ mod tests {
             exit_code: None,
             result: result.map(str::to_owned),
             auto_approved: false,
+            auto_check: Default::default(),
         })
     }
 

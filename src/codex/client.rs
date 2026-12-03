@@ -56,6 +56,18 @@ pub struct ChatRequest {
     pub environment: String,
 }
 
+/// A one-off request without tools, like an Auto-mode check.
+pub struct SideRequest {
+    pub model: String,
+    pub effort: Option<String>,
+    /// Developer instructions.
+    pub instructions: String,
+    /// The user message.
+    pub input: String,
+    /// A Responses `text.format` asking for structured output, if any.
+    pub format: Option<Value>,
+}
+
 pub struct CodexClient {
     http: reqwest::Client,
     auth: AuthStore,
@@ -155,6 +167,44 @@ impl CodexClient {
         .await?;
         clean_summary(&text)
             .ok_or_else(|| ApiError::Message("The model returned an empty summary.".into()))
+    }
+
+    /// Runs a side request and returns its text. If the backend refuses the
+    /// requested format, it tries once more without one.
+    pub async fn complete(&self, request: SideRequest) -> Result<String, ApiError> {
+        let input = vec![message_item("user", &request.input)];
+        let mut body = self.request_body(
+            &request.instructions,
+            &request.model,
+            request.effort.as_deref(),
+            input,
+            &[],
+            false,
+        );
+        if let Some(format) = request.format {
+            body["text"] = json!({ "format": format });
+            match self.collect_text(&body).await {
+                Err(ApiError::Message(error)) if error.ends_with("(HTTP 400)") => {
+                    if let Some(body) = body.as_object_mut() {
+                        body.remove("text");
+                    }
+                }
+                result => return result,
+            }
+        }
+        self.collect_text(&body).await
+    }
+
+    /// The text of a streamed reply.
+    async fn collect_text(&self, body: &Value) -> Result<String, ApiError> {
+        let mut text = String::new();
+        self.stream(body, |event| {
+            if let StreamEvent::Text(delta) = event {
+                text.push_str(&delta);
+            }
+        })
+        .await?;
+        Ok(text)
     }
 
     /// Posts a Responses request and feeds its events to `on_event` until a terminal one.
@@ -542,6 +592,39 @@ mod tests {
         );
         assert_eq!(body["tools"], json!([]));
         assert_eq!(body["reasoning"], json!({ "effort": "low" }));
+    }
+
+    #[tokio::test]
+    async fn completes_side_requests_with_a_format() {
+        let (base, request) = serve_once(
+            "200 OK",
+            "text/event-stream",
+            vec![
+                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"{\\\"decision\\\":\"}\n\n",
+                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"\\\"ask\\\"}\"}\n\n",
+                "data: {\"type\":\"response.completed\",\"response\":{}}\n\n",
+            ],
+        )
+        .await;
+        let text = client(&base)
+            .complete(SideRequest {
+                model: "gpt-mini".into(),
+                effort: Some("minimal".into()),
+                instructions: "Judge it.".into(),
+                input: "ls".into(),
+                format: Some(json!({"type": "json_schema", "name": "x", "schema": {}})),
+            })
+            .await
+            .unwrap();
+        assert_eq!(text, "{\"decision\":\"ask\"}");
+
+        let raw = request.await.unwrap();
+        let body: Value = serde_json::from_str(&raw[raw.find("\r\n\r\n").unwrap() + 4..]).unwrap();
+        assert_eq!(body["input"][0]["content"][0]["text"], "Judge it.");
+        assert_eq!(body["input"][1]["content"][0]["text"], "ls");
+        assert_eq!(body["tools"], json!([]));
+        assert_eq!(body["reasoning"], json!({ "effort": "minimal" }));
+        assert_eq!(body["text"]["format"]["type"], "json_schema");
     }
 
     #[tokio::test]

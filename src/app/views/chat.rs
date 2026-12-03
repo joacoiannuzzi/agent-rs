@@ -1,6 +1,7 @@
 //! The chat transcript: messages, their hover actions, find in chat and the
 //! jump-to-bottom button.
 
+mod auto_note;
 mod buttons;
 mod find;
 mod time;
@@ -703,8 +704,8 @@ fn tool_card(
                             .color(ui.visuals().warn_fg_color),
                     )
                     .on_hover_text(
-                        "Ran without asking: permissions were bypassed, \
-                         or the command is always allowed in this chat.",
+                        "Ran without asking: Auto mode allowed it, permissions were \
+                         bypassed, or the command is always allowed in this chat.",
                     );
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -726,6 +727,7 @@ fn tool_card(
                         .wrap(),
                 );
             }
+            auto_note::show(ui, run);
 
             match run.state {
                 ToolState::Pending => {

@@ -22,6 +22,8 @@ pub struct Settings {
     pub default_workdir: Option<PathBuf>,
     /// Folders chosen for chats, most recent first.
     pub recent_workdirs: Vec<PathBuf>,
+    /// The model Auto mode checks calls with; `None` picks a small one.
+    pub classifier_model: Option<String>,
 }
 
 impl Default for Settings {
@@ -35,6 +37,7 @@ impl Default for Settings {
             notifications: true,
             default_workdir: None,
             recent_workdirs: Vec::new(),
+            classifier_model: None,
         }
     }
 }
