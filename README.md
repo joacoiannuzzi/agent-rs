@@ -61,6 +61,8 @@ src/
   chats/
     mod.rs           saved chats: titles, ordering, create/delete
     store.rs         one JSON file per chat
+    groups.rs        sidebar date groups (Today, Yesterday, …)
+    export.rs        Markdown and JSON export, JSON import
   codex/
     input.rs         conversation to Responses API input items
     client.rs        /responses streaming and /models against chatgpt.com/backend-api/codex
@@ -73,10 +75,11 @@ src/
   app/
     mod.rs           AgentApp: state, events, actions
     agent.rs         agent loop: model rounds, tool approval, results
+    settings_ui.rs   settings window, text size, export/import, notifications
     action.rs        actions views emit
     state.rs         login, models, composer state
     theme.rs         colors, fonts, spacing
-    views/           login, header, sidebar, chat, composer
+    views/           login, header, sidebar, chat, composer, settings
 ```
 
 ## Shell tool
@@ -117,9 +120,20 @@ Each chat is saved as `<data dir>/agent-rs/chats/<id>.json`
 (`~/Library/Application Support/agent-rs/chats/` on macOS), readable only by you.
 After the first reply, the model names the chat (using the model's lightest reasoning
 effort). Right-click a chat in the sidebar, or click its `…` button or the title in the
-header, to pin, rename, copy it as Markdown or delete it (deleting asks first). Pinned chats
-stay at the top. The search box above the list (⌘K / Ctrl+K) filters chats by title and
-message text; Escape clears it. Chats stay on disk after signing out.
+header, to pin, rename, copy it as Markdown, export it as Markdown or JSON, or delete it
+(deleting asks first). Pinned chats stay at the top; the rest are grouped by when they were
+last used (Today, Yesterday, Previous 7 days, Previous 30 days, then by month and year).
+The search box above the list (⌘K / Ctrl+K) filters chats by title and message text;
+Escape clears it. **Import chat…** in the account menu or Settings adds a JSON export as a
+new chat. Chats stay on disk after signing out.
+
+## Settings
+
+**Settings** (⌘, / Ctrl+, or the account menu) has the theme, text size (80% to 150%; also
+⌘= / ⌘- / ⌘0), the model and reasoning effort, notifications, a list of keyboard shortcuts,
+and where chats are saved. With notifications on, a reply that finishes or a command that
+needs approval while the window is in the background shows a system notification and asks
+for attention in the Dock or taskbar.
 
 ## Caveat
 

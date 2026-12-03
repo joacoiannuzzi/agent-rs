@@ -1,7 +1,7 @@
 //! One JSON file per chat in `<data dir>/agent-rs/chats/`, readable only by the user.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::Chat;
 use crate::fs_util::write_private;
@@ -18,6 +18,10 @@ impl ChatStore {
 
     pub fn at(dir: PathBuf) -> Self {
         Self { dir }
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
     }
 
     fn path(&self, id: &str) -> PathBuf {

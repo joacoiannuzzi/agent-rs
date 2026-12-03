@@ -4,6 +4,7 @@ pub mod chat_dialog;
 pub mod composer;
 pub mod header;
 pub mod login;
+pub mod settings;
 pub mod sidebar;
 
 use eframe::egui;

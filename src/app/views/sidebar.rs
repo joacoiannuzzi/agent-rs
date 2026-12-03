@@ -6,7 +6,7 @@ use crate::app::action::Action;
 use crate::app::state::Search;
 use crate::app::theme::{self, Icon};
 use crate::auth::Account;
-use crate::chats::{Chat, Chats};
+use crate::chats::{Chat, Chats, ExportFormat, group_by_date, local_day, local_today};
 
 const ROW_HEIGHT: f32 = 32.0;
 const FOOTER_HEIGHT: f32 = 56.0;
@@ -69,21 +69,24 @@ pub fn show(ui: &mut egui::Ui, search: &mut Search, props: SidebarProps<'_>) -> 
     let searching = !needle.is_empty();
     let visible: Vec<&Chat> = props.chats.iter().filter(|c| c.matches(&needle)).collect();
     let (pinned, recent): (Vec<&Chat>, Vec<&Chat>) = visible.iter().partition(|c| c.pinned);
+    // Search results are grouped the same way, so matches keep their place in time.
+    let dated = group_by_date(recent, local_today(), local_day);
 
     egui::ScrollArea::vertical()
         .auto_shrink(false)
         .max_height((ui.available_height() - FOOTER_HEIGHT).max(0.0))
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
-            let sections = [
-                ("Pinned", pinned),
-                (if searching { "Results" } else { "Recents" }, recent),
-            ];
+            let sections = std::iter::once(("Pinned".to_owned(), pinned)).chain(
+                dated
+                    .into_iter()
+                    .map(|(group, chats)| (group.label(), chats)),
+            );
             for (heading, chats) in sections {
                 if chats.is_empty() {
                     continue;
                 }
-                section_heading(ui, heading, muted);
+                section_heading(ui, &heading, muted);
                 for chat in chats {
                     if let Some(a) = chat_entry(ui, chat, &props) {
                         action = Some(a);
@@ -209,7 +212,7 @@ fn chat_entry(ui: &mut egui::Ui, chat: &Chat, props: &SidebarProps<'_>) -> Optio
     action
 }
 
-/// Pin, rename, copy and delete; shared by the sidebar and the header.
+/// Pin, rename, copy, export and delete; shared by the sidebar and the header.
 pub fn chat_menu(ui: &mut egui::Ui, chat: &Chat, action: &mut Option<Action>) {
     ui.set_min_width(190.0);
     let id = &chat.id;
@@ -225,6 +228,15 @@ pub fn chat_menu(ui: &mut egui::Ui, chat: &Chat, action: &mut Option<Action>) {
     if theme::menu_item(ui, Some(Icon::Copy), "Copy as Markdown", false).clicked() {
         ui.ctx().copy_text(chat.to_markdown());
         ui.close();
+    }
+    for (format, label) in [
+        (ExportFormat::Markdown, "Export as Markdown…"),
+        (ExportFormat::Json, "Export as JSON…"),
+    ] {
+        if theme::menu_item(ui, None, label, false).clicked() {
+            *action = Some(Action::ExportChat(id.clone(), format));
+            ui.close();
+        }
     }
     ui.separator();
     if theme::menu_item(ui, Some(Icon::Trash), "Delete", false).clicked() {
@@ -358,7 +370,7 @@ fn account_row(ui: &mut egui::Ui, account: &Account) -> Option<Action> {
     action
 }
 
-/// Account details and Sign out, inside a popup.
+/// Account details, Settings, Import and Sign out, inside a popup.
 pub fn account_menu(ui: &mut egui::Ui, account: &Account, action: &mut Option<Action>) {
     ui.set_min_width(220.0);
     egui::Frame::new()
@@ -374,6 +386,16 @@ pub fn account_menu(ui: &mut egui::Ui, account: &Account, action: &mut Option<Ac
                 );
             }
         });
+    ui.separator();
+    let settings = format!("Settings ({})", settings_shortcut_label());
+    if theme::menu_item(ui, None, &settings, false).clicked() {
+        *action = Some(Action::OpenSettings);
+        ui.close();
+    }
+    if theme::menu_item(ui, None, "Import chat…", false).clicked() {
+        *action = Some(Action::ImportChat);
+        ui.close();
+    }
     ui.separator();
     if theme::menu_item(ui, None, "Sign out", false).clicked() {
         *action = Some(Action::SignOut);
@@ -393,6 +415,14 @@ fn search_shortcut_label() -> &'static str {
         "⌘K"
     } else {
         "Ctrl+K"
+    }
+}
+
+fn settings_shortcut_label() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "⌘,"
+    } else {
+        "Ctrl+,"
     }
 }
 
