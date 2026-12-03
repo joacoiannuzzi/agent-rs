@@ -3,10 +3,12 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 
 pub const NAME: &str = "exec_command";
@@ -17,6 +19,12 @@ const MAX_TIMEOUT_MS: u64 = 600_000;
 const MODEL_OUTPUT_LIMIT: usize = 16 * 1024;
 /// Output kept for the UI and saved with the chat.
 const DISPLAY_OUTPUT_LIMIT: usize = 64 * 1024;
+/// Output shown while a command runs; older output is dropped from the start.
+pub const LIVE_OUTPUT_LIMIT: usize = 32 * 1024;
+/// Marks live output whose start was dropped.
+const LIVE_OMITTED: &str = "[… earlier output omitted …]\n";
+/// Bytes read from the command per chunk.
+const READ_CHUNK: usize = 8 * 1024;
 
 pub fn spec() -> Value {
     json!({
@@ -82,7 +90,8 @@ impl ShellCall {
         resolve_dir(self.workdir.as_deref(), default_dir)
     }
 
-    pub async fn run(&self, default_dir: &Path) -> ShellOutput {
+    /// Runs the command, calling `on_output` with its output as it arrives.
+    pub async fn run(&self, default_dir: &Path, on_output: impl FnMut(&str) + Send) -> ShellOutput {
         let started = Instant::now();
         let dir = self.resolve_workdir(default_dir);
         let mut command = shell_command(&self.cmd);
@@ -94,7 +103,7 @@ impl ShellCall {
             // Stopping the chat drops this future, which must stop the command too.
             .kill_on_drop(true);
 
-        let child = match command.spawn() {
+        let mut child = match command.spawn() {
             Ok(child) => child,
             Err(e) => {
                 return ShellOutput::failed(
@@ -103,35 +112,141 @@ impl ShellCall {
                 );
             }
         };
-        match tokio::time::timeout(self.timeout(), child.wait_with_output()).await {
-            Ok(Ok(out)) => {
-                let mut output = String::from_utf8_lossy(&out.stdout).into_owned();
-                let stderr = String::from_utf8_lossy(&out.stderr);
-                if !stderr.is_empty() {
-                    if !output.is_empty() && !output.ends_with('\n') {
-                        output.push('\n');
-                    }
-                    output.push_str(&stderr);
-                }
+        let sink = Mutex::new(OutputSink {
+            text: String::new(),
+            on_output,
+        });
+        let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+        let finished = tokio::time::timeout(self.timeout(), async {
+            futures_util::future::join(pump(stdout, &sink), pump(stderr, &sink)).await;
+            child.wait().await
+        })
+        .await;
+        let output = sink
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner)
+            .text;
+        match finished {
+            Ok(Ok(status)) => ShellOutput {
+                exit_code: status.code(),
+                output,
+                timed_out: false,
+                wall_time: started.elapsed(),
+                error: None,
+            },
+            Ok(Err(e)) => ShellOutput::failed(format!("The command failed to run: {e}"), started),
+            Err(_) => {
+                let _ = child.start_kill();
                 ShellOutput {
-                    exit_code: out.status.code(),
-                    output,
-                    timed_out: false,
+                    exit_code: None,
+                    output: String::new(),
+                    timed_out: true,
                     wall_time: started.elapsed(),
                     error: None,
                 }
             }
-            Ok(Err(e)) => ShellOutput::failed(format!("The command failed to run: {e}"), started),
-            // Dropping the timed-out future kills the child (kill_on_drop).
-            Err(_) => ShellOutput {
-                exit_code: None,
-                output: String::new(),
-                timed_out: true,
-                wall_time: started.elapsed(),
-                error: None,
-            },
         }
     }
+}
+
+/// Collects a command's output and passes each new piece on.
+struct OutputSink<F> {
+    text: String,
+    on_output: F,
+}
+
+impl<F: FnMut(&str)> OutputSink<F> {
+    fn push(&mut self, chunk: &str) {
+        if !chunk.is_empty() {
+            self.text.push_str(chunk);
+            (self.on_output)(chunk);
+        }
+    }
+}
+
+/// Reads `reader` to the end into `sink`, as text.
+async fn pump<R, F>(reader: Option<R>, sink: &Mutex<OutputSink<F>>)
+where
+    R: AsyncRead + Unpin,
+    F: FnMut(&str),
+{
+    let Some(mut reader) = reader else {
+        return;
+    };
+    let mut decoder = Utf8Decoder::default();
+    let mut buf = vec![0; READ_CHUNK];
+    while let Ok(n @ 1..) = reader.read(&mut buf).await {
+        let text = decoder.push(&buf[..n]);
+        sink.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(&text);
+    }
+    let rest = decoder.finish();
+    sink.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(&rest);
+}
+
+/// Turns bytes that arrive in pieces into text, holding back a character
+/// split between two pieces until the rest of it arrives.
+#[derive(Default)]
+pub struct Utf8Decoder {
+    pending: Vec<u8>,
+}
+
+impl Utf8Decoder {
+    /// The text in `bytes` and any held-back bytes, up to an unfinished character.
+    pub fn push(&mut self, bytes: &[u8]) -> String {
+        self.pending.extend_from_slice(bytes);
+        let split = self.pending.len() - unfinished_char_len(&self.pending);
+        let text = String::from_utf8_lossy(&self.pending[..split]).into_owned();
+        self.pending.drain(..split);
+        text
+    }
+
+    /// Whatever is still held back, once no more bytes will come.
+    pub fn finish(&mut self) -> String {
+        let text = String::from_utf8_lossy(&self.pending).into_owned();
+        self.pending.clear();
+        text
+    }
+}
+
+/// How many bytes at the end of `bytes` start a character that isn't complete yet.
+fn unfinished_char_len(bytes: &[u8]) -> usize {
+    for back in 1..=bytes.len().min(3) {
+        let byte = bytes[bytes.len() - back];
+        if byte & 0b1100_0000 == 0b1000_0000 {
+            continue; // A continuation byte; the start is further back.
+        }
+        let needed = match byte {
+            0b1100_0000..=0b1101_1111 => 2,
+            0b1110_0000..=0b1110_1111 => 3,
+            0b1111_0000..=0b1111_0111 => 4,
+            _ => 1,
+        };
+        return if needed > back { back } else { 0 };
+    }
+    0
+}
+
+/// Appends `chunk` to the output shown while a command runs, dropping the
+/// oldest output past `LIVE_OUTPUT_LIMIT`.
+pub fn append_live_output(output: &mut String, chunk: &str) {
+    output.push_str(chunk);
+    if output.len() <= LIVE_OUTPUT_LIMIT + LIVE_OMITTED.len() {
+        return;
+    }
+    let body = output.strip_prefix(LIVE_OMITTED).unwrap_or(output);
+    let mut start = body.len() - LIVE_OUTPUT_LIMIT;
+    while !body.is_char_boundary(start) {
+        start += 1;
+    }
+    // Start on a fresh line when one begins soon after the cut.
+    if let Some(newline) = body[start..].find('\n').filter(|&i| i < 256) {
+        start += newline + 1;
+    }
+    *output = format!("{LIVE_OMITTED}{}", &body[start..]);
 }
 
 #[derive(Debug, Clone)]
@@ -307,7 +422,8 @@ mod tests {
     async fn runs_commands_and_reports_exit_code() {
         let dir = std::env::temp_dir();
         let call = ShellCall::parse(r#"{"cmd":"echo out; echo err >&2; exit 3"}"#).unwrap();
-        let result = call.run(&dir).await;
+        let mut streamed = String::new();
+        let result = call.run(&dir, |chunk| streamed.push_str(chunk)).await;
         assert_eq!(result.exit_code, Some(3));
         assert!(
             result.output.contains("out") && result.output.contains("err"),
@@ -315,14 +431,80 @@ mod tests {
             result.output
         );
         assert!(result.for_model().starts_with("Process exited with code 3"));
+        assert_eq!(streamed, result.output);
     }
 
     #[cfg(unix)]
     #[tokio::test]
     async fn stops_commands_that_time_out() {
         let call = ShellCall::parse(r#"{"cmd":"sleep 5","timeout_ms":200}"#).unwrap();
-        let result = call.run(&std::env::temp_dir()).await;
+        let result = call.run(&std::env::temp_dir(), |_| {}).await;
         assert!(result.timed_out);
         assert!(result.wall_time < Duration::from_secs(4));
+    }
+
+    #[test]
+    fn decodes_characters_split_between_chunks() {
+        let bytes = "aé€😀b".as_bytes();
+        // Every way of cutting the text in two gives it back whole.
+        for cut in 0..=bytes.len() {
+            let mut decoder = Utf8Decoder::default();
+            let mut text = decoder.push(&bytes[..cut]);
+            text.push_str(&decoder.push(&bytes[cut..]));
+            text.push_str(&decoder.finish());
+            assert_eq!(text, "aé€😀b", "cut at {cut}");
+        }
+        // One byte at a time, too.
+        let mut decoder = Utf8Decoder::default();
+        let text: String = bytes.iter().map(|b| decoder.push(&[*b])).collect();
+        assert_eq!(text, "aé€😀b");
+        // Invalid bytes are replaced, not held back forever.
+        let mut decoder = Utf8Decoder::default();
+        assert_eq!(decoder.push(&[b'x', 0xff, b'y']), "x\u{fffd}y");
+        assert_eq!(decoder.push(&[0xe2, 0x82]), "");
+        assert_eq!(decoder.finish(), "\u{fffd}");
+    }
+
+    #[test]
+    fn live_output_keeps_the_latest_part() {
+        let mut output = String::new();
+        append_live_output(&mut output, "first\n");
+        append_live_output(&mut output, "second\n");
+        assert_eq!(output, "first\nsecond\n");
+
+        let line = format!("{}\n", "x".repeat(99));
+        for _ in 0..1000 {
+            append_live_output(&mut output, &line);
+        }
+        append_live_output(&mut output, "last\n");
+        assert!(output.starts_with(LIVE_OMITTED));
+        assert!(output.ends_with("x\nlast\n"));
+        assert!(output.len() <= LIVE_OUTPUT_LIMIT + LIVE_OMITTED.len());
+        // Cut on a line boundary, and the marker appears once.
+        assert!(output[LIVE_OMITTED.len()..].starts_with('x'));
+        assert_eq!(output.matches("omitted").count(), 1);
+
+        // Multi-byte characters are never split.
+        let mut output = String::new();
+        for _ in 0..20_000 {
+            append_live_output(&mut output, "é");
+        }
+        assert!(output.ends_with('é'));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn streams_output_while_running() {
+        let call = ShellCall::parse(r#"{"cmd":"echo one; sleep 0.3; echo two"}"#).unwrap();
+        let chunks = std::sync::Mutex::new(Vec::new());
+        let result = call
+            .run(&std::env::temp_dir(), |chunk| {
+                chunks.lock().unwrap().push(chunk.to_owned())
+            })
+            .await;
+        let chunks = chunks.into_inner().unwrap();
+        assert!(chunks.len() >= 2, "{chunks:?}");
+        assert_eq!(chunks.concat(), "one\ntwo\n");
+        assert_eq!(result.output, "one\ntwo\n");
     }
 }

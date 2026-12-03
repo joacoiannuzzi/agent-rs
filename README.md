@@ -79,6 +79,7 @@ src/
     agent.rs         agent loop: model rounds, tool approval, results
     settings_ui.rs   settings window, text size, export/import, notifications
     context.rs       token usage, context meter, compaction
+    workspace.rs     each chat's folder, approval shortcuts
     action.rs        actions views emit
     state.rs         login, models, composer state
     theme.rs         colors, fonts, spacing
@@ -91,14 +92,23 @@ src/
 several tools in one round when the model supports it (most do); each command still waits
 for its own approval, and the next round starts once all of them have a result.
 Each command shows up in the chat with **Run** and **Deny** buttons; nothing runs until you
-click Run. The **Ask before commands** button in the header turns on bypass mode after a
+click Run. ⌘Enter (Ctrl+Enter) runs, and Escape denies, the first command waiting.
+**Always allow** runs a command and, for the rest of that chat, runs the exact same command
+in the same folder without asking (patches always ask). The **Ask before commands** button in the header turns on bypass mode after a
 confirmation: commands then run as soon as the model asks, are marked *auto-approved*, and
 the model is told approval is off. Bypass lasts until you turn it off or quit; it is never
-saved. Commands run in your login shell (`$SHELL -lc`), from your home directory unless
+saved. Commands run in your login shell (`$SHELL -lc`), from the chat's folder unless
 the model picks another `workdir`, with no stdin and a 120-second timeout (the model may ask
-for up to 10 minutes). The model sees up to 16 KB of output; longer output keeps its start
+for up to 10 minutes). Their output shows in the chat as it arrives. The model sees up to 16 KB of output; longer output keeps its start
 and end. A turn stops after 50 rounds of tool calls. **Stop** ends the turn and kills any
 running command.
+
+## Folders
+
+Each chat works in a folder, shown at the top right. Click it to choose another folder,
+pick a recent one, make it the default for new chats, or reveal it in Finder or Explorer.
+Changing it mid-chat applies from the next command. Chats without a folder of their own use
+the default, and without a default, your home directory.
 
 ## File tools
 
@@ -107,7 +117,7 @@ and `limit`), `list_dir` (up to
 4 levels) and `grep_files` (literal text, optional `*.rs`-style filter) only read, so they
 run without asking, even with approval on. They skip binary files, and the walking tools
 skip hidden directories, `.git`, `node_modules` and `target`. Relative paths start at the
-default working directory. Note that the model can read any file your user account can,
+chat's folder. Note that the model can read any file your user account can,
 and what it reads is sent to the model.
 
 ## Session

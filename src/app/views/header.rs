@@ -1,10 +1,20 @@
-use eframe::egui::{self, Align, Layout, RichText, Theme};
+use std::path::{Path, PathBuf};
+
+use eframe::egui::{
+    self, Align, Color32, CornerRadius, Layout, Pos2, RichText, Sense, Stroke, TextStyle, Theme,
+    pos2, vec2,
+};
 
 use super::sidebar::{account_menu, chat_menu};
 use crate::app::action::Action;
 use crate::app::theme::{self, Icon};
+use crate::app::workspace;
 use crate::auth::Account;
 use crate::chats::Chat;
+use crate::settings::Settings;
+
+/// Widest the folder button gets before its name is cut short.
+const FOLDER_BUTTON_WIDTH: f32 = 200.0;
 
 pub struct HeaderProps<'a> {
     pub account: &'a Account,
@@ -13,6 +23,15 @@ pub struct HeaderProps<'a> {
     pub sidebar_open: bool,
     /// The chosen theme; `None` follows the system.
     pub theme: Option<Theme>,
+    pub workspace: WorkspaceProps<'a>,
+}
+
+/// The open chat's folder and the folder choices saved in settings.
+pub struct WorkspaceProps<'a> {
+    /// Where the open chat works.
+    pub workdir: &'a Path,
+    /// The default folder and the recent folders.
+    pub settings: &'a Settings,
 }
 
 pub fn show(ui: &mut egui::Ui, props: HeaderProps<'_>) -> Option<Action> {
@@ -44,7 +63,7 @@ pub fn show(ui: &mut egui::Ui, props: HeaderProps<'_>) -> Option<Action> {
             ui.add_space(6.0);
         }
 
-        let title_width = (ui.available_width() - 90.0).max(60.0);
+        let title_width = (ui.available_width() - 90.0 - FOLDER_BUTTON_WIDTH).max(60.0);
         match props.chat {
             Some(chat) => {
                 let response =
@@ -66,9 +85,155 @@ pub fn show(ui: &mut egui::Ui, props: HeaderProps<'_>) -> Option<Action> {
                 ui.add_space(4.0);
             }
             theme_picker(ui, props.theme, &mut action);
+            let allowed = props.chat.map_or(0, |chat| chat.allowed_commands.len());
+            folder_picker(ui, &props.workspace, allowed, &mut action);
         });
     });
     action
+}
+
+/// The open chat's folder; its menu picks another folder, sets the default
+/// for new chats or shows the folder in the file manager.
+fn folder_picker(
+    ui: &mut egui::Ui,
+    props: &WorkspaceProps<'_>,
+    allowed_commands: usize,
+    action: &mut Option<Action>,
+) {
+    let dir = props.workdir;
+    let missing = !dir.is_dir();
+    let hover = if missing {
+        format!("{}\nThis folder doesn't exist.", dir.display())
+    } else {
+        format!("Commands run in {}", dir.display())
+    };
+    let response = folder_button(ui, &folder_name(dir), missing).on_hover_text(hover);
+    egui::Popup::menu(&response)
+        .align(egui::RectAlign::BOTTOM_END)
+        .show(|ui| {
+            ui.set_min_width(240.0);
+            ui.label(
+                RichText::new(short_path(dir))
+                    .small()
+                    .color(theme::muted(ui.visuals())),
+            );
+            if theme::menu_item(ui, None, "Choose folder…", false).clicked() {
+                *action = Some(Action::ChooseWorkdir);
+            }
+            let recent: Vec<&PathBuf> = props
+                .settings
+                .recent_workdirs
+                .iter()
+                .filter(|d| d.as_path() != dir)
+                .collect();
+            if !recent.is_empty() {
+                ui.separator();
+                for recent_dir in recent {
+                    if theme::menu_item(ui, None, &short_path(recent_dir), false)
+                        .on_hover_text(recent_dir.display().to_string())
+                        .clicked()
+                    {
+                        *action = Some(Action::SetWorkdir(recent_dir.clone()));
+                    }
+                }
+            }
+            ui.separator();
+            let is_default = props.settings.default_workdir.as_deref() == Some(dir);
+            if theme::menu_item(ui, None, "Set as default for new chats", is_default).clicked()
+                && !is_default
+            {
+                *action = Some(Action::SetDefaultWorkdir(dir.to_owned()));
+            }
+            if theme::menu_item(ui, None, workspace::reveal_label(), false).clicked() {
+                *action = Some(Action::RevealWorkdir(dir.to_owned()));
+            }
+            if allowed_commands > 0 {
+                let label = match allowed_commands {
+                    1 => "Forget the always-allowed command".to_owned(),
+                    n => format!("Forget {n} always-allowed commands"),
+                };
+                if theme::menu_item(ui, None, &label, false)
+                    .on_hover_text("Ask again before running commands allowed in this chat.")
+                    .clicked()
+                {
+                    *action = Some(Action::ClearAllowedCommands);
+                }
+            }
+        });
+}
+
+/// The last part of `dir`, or all of it for a root.
+fn folder_name(dir: &Path) -> String {
+    dir.file_name().map_or_else(
+        || dir.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
+
+/// `dir` with the home directory written as `~`.
+fn short_path(dir: &Path) -> String {
+    match dirs::home_dir().and_then(|home| dir.strip_prefix(home).ok().map(Path::to_owned)) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
+        Some(rest) => format!("~/{}", rest.display()),
+        None => dir.display().to_string(),
+    }
+}
+
+/// A frameless button with a folder icon and the folder's name, cut short
+/// past `FOLDER_BUTTON_WIDTH`. `missing` draws it in the warning color.
+fn folder_button(ui: &mut egui::Ui, name: &str, missing: bool) -> egui::Response {
+    let pad = vec2(8.0, 5.0);
+    let icon = 16.0;
+    let gap = 6.0;
+    let galley = egui::WidgetText::from(name).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Truncate),
+        FOLDER_BUTTON_WIDTH - icon - gap - pad.x * 2.0,
+        TextStyle::Button,
+    );
+    let size = vec2(
+        galley.size().x + icon + gap + pad.x * 2.0,
+        (galley.size().y + pad.y * 2.0).max(28.0),
+    );
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    if ui.is_rect_visible(rect) {
+        let p = theme::palette(ui.visuals());
+        let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response));
+        let active = response.hovered() || open;
+        if active {
+            ui.painter()
+                .rect_filled(rect, CornerRadius::same(8), p.row_hover);
+        }
+        let color = match (missing, active) {
+            (true, _) => ui.visuals().warn_fg_color,
+            (false, true) => p.strong,
+            (false, false) => p.text,
+        };
+        let icon_center = pos2(rect.left() + pad.x + icon / 2.0, rect.center().y);
+        paint_folder(ui, icon_center, icon, color);
+        let top = rect.center().y - galley.size().y / 2.0;
+        ui.painter()
+            .galley(pos2(rect.left() + pad.x + icon + gap, top), galley, color);
+    }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// A folder outline with a tab, in a `size` square centered on `c`.
+fn paint_folder(ui: &egui::Ui, c: Pos2, size: f32, color: Color32) {
+    let s = size / 2.0;
+    let (left, right) = (c.x - s * 0.85, c.x + s * 0.85);
+    let (top, bottom) = (c.y - s * 0.6, c.y + s * 0.65);
+    let shoulder = top + s * 0.25;
+    let points = vec![
+        pos2(left, bottom),
+        pos2(left, top),
+        pos2(c.x - s * 0.2, top),
+        pos2(c.x + s * 0.05, shoulder),
+        pos2(right, shoulder),
+        pos2(right, bottom),
+    ];
+    ui.painter()
+        .add(egui::Shape::closed_line(points, Stroke::new(1.4, color)));
 }
 
 /// An icon for the current theme that opens a System / Light / Dark menu.
