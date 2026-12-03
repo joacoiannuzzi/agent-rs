@@ -369,6 +369,7 @@ impl AgentApp {
             Action::PickAttachments => self.pick_attachments(),
             Action::EditMessage { index, text } => self.edit_message(index, text),
             Action::Regenerate(index) => self.regenerate(index),
+            Action::ContinueTurn => self.continue_turn(),
             Action::BranchFrom(index) => self.branch_from(index),
             Action::AnswerQuestion { call_id, answer } => self.answer_question(&call_id, &answer),
             Action::DismissPlan(id) => self.dismiss_plan(&id),

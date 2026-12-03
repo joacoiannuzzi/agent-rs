@@ -24,6 +24,9 @@ pub enum Status {
     /// Ended early; carries the reason.
     Incomplete(String),
     Failed(String),
+    /// Paused after this many rounds of tool calls in a row; the user can
+    /// let it continue.
+    RoundLimit(usize),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -440,6 +443,21 @@ impl Conversation {
         reply.status = status;
     }
 
+    /// Reopens the last reply if it paused at the round limit, so the turn
+    /// can go on. Returns whether it did.
+    pub fn resume_reply(&mut self) -> bool {
+        match self.messages.last_mut() {
+            Some(reply)
+                if reply.role == Role::Assistant
+                    && matches!(reply.status, Status::RoundLimit(_)) =>
+            {
+                reply.status = Status::Streaming;
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Whether the last message is a reply still in progress.
     pub fn is_streaming(&self) -> bool {
         self.messages
@@ -555,6 +573,22 @@ mod tests {
             ]
         );
         assert_eq!(c.messages()[1].status, Status::Stopped);
+    }
+
+    #[test]
+    fn resumes_only_a_reply_paused_at_the_round_limit() {
+        let mut c = Conversation::default();
+        c.push_user("go".into());
+        assert!(!c.resume_reply());
+        c.start_reply();
+        c.finish_reply(Status::RoundLimit(50));
+        // It is kept across a restart.
+        c.restore();
+        assert_eq!(c.messages()[1].status, Status::RoundLimit(50));
+        assert!(c.resume_reply());
+        assert!(c.is_streaming());
+        c.finish_reply(Status::Done);
+        assert!(!c.resume_reply());
     }
 
     #[test]

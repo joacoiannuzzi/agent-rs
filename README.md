@@ -152,8 +152,9 @@ or quit; it is never saved, so every launch starts by asking. See
 [Auto mode](#auto-mode) for the middle ground. Commands run in your login shell (`$SHELL -lc`), from the chat's folder unless
 the model picks another `workdir`, with no stdin and a 120-second timeout (the model may ask
 for up to 10 minutes). Their output shows in the chat as it arrives. The model sees up to 16 KB of output; longer output keeps its start
-and end. A turn stops after 50 rounds of tool calls. **Stop** ends the turn and kills any
-running command.
+and end. After 50 rounds of tool calls in a row a turn pauses, so it never runs on without
+you: **Continue** under the reply lets it go on for another 50 rounds (or just send a
+message). **Stop** ends the turn and kills any running command.
 
 ## Background tasks and sub-agents
 

@@ -28,7 +28,7 @@ use crate::tools::shell::{self, ShellCall, ShellOutput};
 use crate::tools::tasks as task_tools;
 use crate::tools::ui;
 
-/// Model rounds allowed in one turn before it is cut short.
+/// Model rounds a turn runs before it pauses for the user to let it continue.
 const MAX_TOOL_ROUNDS: usize = 50;
 
 const DENIED_COMMAND: &str = "The user declined to run this command.";
@@ -458,13 +458,43 @@ impl AgentApp {
         }
         self.rounds += 1;
         if self.rounds >= MAX_TOOL_ROUNDS {
-            self.finish_stream(Status::Incomplete(format!(
-                "it reached {MAX_TOOL_ROUNDS} rounds of tool calls"
-            )));
+            // The results so far are kept; Continue sends them on.
+            self.finish_stream(Status::RoundLimit(MAX_TOOL_ROUNDS));
             return;
         }
         self.persist(&id);
         self.request_round(&id);
+    }
+
+    /// Lets the open chat's turn that paused at the round limit go on for
+    /// another batch of rounds, sending the results it has so far.
+    pub(super) fn continue_turn(&mut self) {
+        let Some(id) = self.current.clone() else {
+            return;
+        };
+        if self.current_model().is_none() || self.is_current_streaming() {
+            return;
+        }
+        let paused = self.chats.get(&id).is_some_and(|chat| {
+            let last = chat.conversation.messages().last();
+            last.is_some_and(|m| matches!(m.status, Status::RoundLimit(_)))
+        });
+        if !paused {
+            return;
+        }
+        // One turn runs at a time: continuing here stops a turn in another chat.
+        self.stop_turn();
+        let Some(chat) = self.chats.get_mut(&id) else {
+            return;
+        };
+        chat.conversation.resume_reply();
+        self.persist(&id);
+        self.hint.clear();
+        self.streaming = Some(id.clone());
+        self.rounds = 0;
+        if !self.compact_before_send(&id) {
+            self.request_round(&id);
+        }
     }
 
     pub(super) fn request_round(&mut self, chat_id: &str) {

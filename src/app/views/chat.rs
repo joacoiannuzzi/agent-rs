@@ -683,6 +683,26 @@ fn assistant_parts(
                     .color(muted),
             );
         }
+        Status::RoundLimit(rounds) => {
+            egui::Frame::new()
+                .fill(theme::ACCENT.gamma_multiply(0.10))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(Margin::symmetric(12, 8))
+                .show(ui, |ui| {
+                    ui.label(format!(
+                        "Paused after {rounds} rounds of tool calls in a row, so it doesn't run \
+on without you."
+                    ));
+                    if ctx.last {
+                        let button = ui
+                            .button("Continue")
+                            .on_hover_text(format!("Let it run up to {rounds} more rounds"));
+                        if button.clicked() {
+                            action = Some(Action::ContinueTurn);
+                        }
+                    }
+                });
+        }
         Status::Done if message.parts.is_empty() => {
             ui.label(RichText::new("No reply.").italics().small().color(muted));
         }
@@ -1062,4 +1082,63 @@ fn diff_layout(ui: &egui::Ui, patch_text: &str) -> LayoutJob {
         job.append("\n", 0.0, format);
     }
     job
+}
+
+#[cfg(test)]
+mod tests {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    use super::*;
+
+    /// A reply that paused at the round limit offers Continue while it is the
+    /// chat's last message.
+    #[test]
+    fn a_paused_reply_offers_continue() {
+        let paused = || {
+            let mut conversation = Conversation::default();
+            conversation.push_user("go".into());
+            conversation.start_reply();
+            conversation.finish_reply(Status::RoundLimit(50));
+            conversation
+        };
+        for last in [true, false] {
+            let mut harness = Harness::builder()
+                .with_size(vec2(500.0, 300.0))
+                .with_context_setup(theme::apply)
+                .build_ui_state(
+                    move |ui, (conversation, actions): &mut (Conversation, Vec<Action>)| {
+                        let ctx = MessageCtx {
+                            chat_id: Some("chat"),
+                            index: 1,
+                            last,
+                            busy: false,
+                            query: None,
+                            matched: false,
+                            current: false,
+                        };
+                        let mut cache = CommonMarkCache::default();
+                        let message = &conversation.messages()[1];
+                        actions.extend(assistant_parts(ui, message, &ctx, &mut cache));
+                    },
+                    (paused(), Vec::new()),
+                );
+            harness.run_ok();
+            assert!(
+                harness
+                    .query_by_label_contains("Paused after 50 rounds")
+                    .is_some()
+            );
+            let button = harness.query_by_label("Continue");
+            assert_eq!(button.is_some(), last);
+            if let Some(button) = button {
+                button.click();
+                harness.run_ok();
+                assert!(matches!(
+                    harness.state().1.as_slice(),
+                    [Action::ContinueTurn]
+                ));
+            }
+        }
+    }
 }
