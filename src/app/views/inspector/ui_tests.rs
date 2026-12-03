@@ -15,7 +15,8 @@ use crate::app::git_info::{Changes, Commit, GitInfo};
 use crate::app::theme;
 use crate::app::views::context_meter::ContextMeter;
 use crate::chats::{AllowedCommand, Chat};
-use crate::codex::{ModelInfo, Usage};
+use crate::codex::limits::{self, LimitWindow};
+use crate::codex::{ModelInfo, RateLimits, Usage};
 use crate::conversation::{Conversation, Part, Status, ToolKind, ToolRun, ToolState};
 use crate::mcp::{Server, ServerStatus};
 use crate::permissions::PermissionMode;
@@ -44,6 +45,7 @@ struct Fixture {
     skills: Vec<Skill>,
     git: Option<GitInfo>,
     project_docs: Vec<DocFile>,
+    limits: Option<RateLimits>,
     dark: bool,
     actions: Vec<Action>,
 }
@@ -71,6 +73,7 @@ impl Fixture {
             skills: Vec::new(),
             git: None,
             project_docs: Vec::new(),
+            limits: None,
             dark: false,
             actions: Vec::new(),
         }
@@ -171,6 +174,7 @@ impl Fixture {
             skills: self.skills.iter().collect(),
             git: self.git.as_ref(),
             project_docs: Some(&self.project_docs),
+            limits: self.limits.as_ref(),
         }
     }
 }
@@ -263,6 +267,55 @@ fn chat_shows_its_title_status_and_usage() {
     assert!(shows(&harness, "Input: 12k"));
     assert!(shows(&harness, "Output: 800"));
     assert!(shows(&harness, "Requests: 2"));
+}
+
+#[test]
+fn usage_limits_show_once_reported() {
+    let harness = Fixture::new().harness();
+    assert!(!has(&harness, "5-hour limit"));
+    assert!(!has(&harness, "Weekly limit"));
+
+    let now = limits::now();
+    let mut fixture = Fixture::with_chat();
+    fixture.limits = Some(RateLimits {
+        primary: Some(LimitWindow {
+            used_percent: 42.4,
+            window_minutes: Some(300),
+            // A little over 2h 14m, so a slow test still reads the same.
+            resets_at: Some(now + 2 * 3600 + 14 * 60 + 40),
+        }),
+        secondary: Some(LimitWindow {
+            used_percent: 93.0,
+            window_minutes: Some(10_080),
+            resets_at: Some(now + 3 * 86_400 + 4 * 3600 + 1800),
+        }),
+    });
+    let harness = fixture.harness();
+    assert_eq!(
+        harness.get_by_label("5-hour limit").value().as_deref(),
+        Some("42% · resets in 2h 14m")
+    );
+    assert_eq!(
+        harness.get_by_label("Weekly limit").value().as_deref(),
+        Some("93% · resets in 3d 4h")
+    );
+
+    // A window that has reset since the last reply no longer shows its old figure.
+    let mut fixture = Fixture::new();
+    fixture.limits = Some(RateLimits {
+        primary: Some(LimitWindow {
+            used_percent: 80.0,
+            window_minutes: Some(300),
+            resets_at: Some(now - 60),
+        }),
+        secondary: None,
+    });
+    let harness = fixture.harness();
+    assert_eq!(
+        harness.get_by_label("5-hour limit").value().as_deref(),
+        Some("Reset")
+    );
+    assert!(!has(&harness, "Weekly limit"));
 }
 
 #[test]

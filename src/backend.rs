@@ -14,8 +14,8 @@ use tokio::task::JoinHandle;
 use crate::auth::{Account, AuthStore};
 use crate::chats::ChatId;
 use crate::codex::{
-    ApiError, ChatRequest, CodexClient, CompactRequest, HintRequest, ModelInfo, SideRequest,
-    StreamEvent, TitleRequest,
+    ApiError, ChatRequest, CodexClient, CompactRequest, HintRequest, ModelInfo, RateLimits,
+    SideRequest, StreamEvent, TitleRequest,
 };
 use crate::mcp::{McpEvent, McpManager};
 use crate::permissions::{Decision, classifier};
@@ -106,6 +106,8 @@ pub enum BackendEvent {
     TaskWaitElapsed {
         call_id: String,
     },
+    /// The ChatGPT plan's usage limits, as the latest response reported them.
+    Limits(RateLimits),
 }
 
 /// How a background task ended.
@@ -170,9 +172,14 @@ impl Backend {
             .build()
             .expect("failed to build the HTTP client");
         let auth = AuthStore::load(http.clone());
-        let client = Arc::new(CodexClient::new(http.clone(), auth.clone()));
         let (tx, rx) = channel();
         let emitter = Emitter { tx, ctx };
+        let limits_emitter = emitter.clone();
+        let client = Arc::new(
+            CodexClient::new(http.clone(), auth.clone()).on_limits(Arc::new(move |limits| {
+                limits_emitter.send(BackendEvent::Limits(limits))
+            })),
+        );
         let mcp_emitter = emitter.clone();
         let mut mcp = McpManager::new(
             rt.handle().clone(),

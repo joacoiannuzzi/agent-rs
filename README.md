@@ -406,6 +406,12 @@ the chat, in flat sections of icon rows:
 
 - **Session**: the chat, how its turn is going, and the model, reasoning effort and
   approval mode, each a menu to change it; tiles for the input, output and requests used.
+  Once a reply has come back, **5-hour limit** and **Weekly limit** rows show how much of
+  the ChatGPT plan's usage windows is used, with a bar and when each resets (amber at 75%,
+  red at 90%). The backend reports them in `x-codex-primary-*` / `x-codex-secondary-*`
+  response headers, as the Codex CLI reads them; they are kept for this run only. At 90%
+  a warning also shows in the header, and running out gives a plain message with the
+  reset time.
 - **Context**: how full the window is, as a bar split by what fills it with a color legend
   (system prompt, tool definitions, your messages, replies, tool calls and results…), with
   **Compact** and **Details**.

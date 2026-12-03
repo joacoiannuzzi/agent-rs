@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use super::compact::{COMPACT_PROMPT, CompactRequest, clean_summary};
 use super::hint::{HINT_PROMPT, HintRequest, clean_hint};
 use super::input::message_item;
+use super::limits::{self, LimitsObserver, RateLimits};
 use super::models::{ModelInfo, parse_models};
 use super::sse::{self, SseDecoder, StreamEvent};
 use super::title::{TITLE_CONTEXT_CHARS, TITLE_PROMPT, TitleRequest, clean_title, clip};
@@ -81,6 +82,8 @@ pub struct CodexClient {
     auth: AuthStore,
     base_url: String,
     session_id: String,
+    /// Told the plan's usage limits whenever a response reports them.
+    on_limits: Option<LimitsObserver>,
 }
 
 impl CodexClient {
@@ -94,7 +97,15 @@ impl CodexClient {
             auth,
             base_url: base_url.trim_end_matches('/').to_owned(),
             session_id: new_session_id(),
+            on_limits: None,
         }
+    }
+
+    /// Calls `observer` with the plan's usage limits from every response
+    /// that reports them (chat, side requests and sub-agents alike).
+    pub fn on_limits(mut self, observer: LimitsObserver) -> Self {
+        self.on_limits = Some(observer);
+        self
     }
 
     pub async fn list_models(&self) -> Result<Vec<ModelInfo>, ApiError> {
@@ -334,6 +345,11 @@ impl CodexClient {
                 .send()
                 .await
                 .map_err(|e| ApiError::Message(format!("Could not reach ChatGPT: {e}")))?;
+            if let Some(observer) = &self.on_limits
+                && let Some(limits) = RateLimits::from_headers(resp.headers(), limits::now())
+            {
+                observer(limits);
+            }
             let status = resp.status();
             if status.is_success() {
                 return Ok(resp);
@@ -360,6 +376,9 @@ fn new_session_id() -> String {
 }
 
 fn describe_http_error(status: StatusCode, body: &str) -> String {
+    if let Some(message) = limits::describe_usage_error(body, limits::now()) {
+        return format!("{message} (HTTP {})", status.as_u16());
+    }
     let detail = serde_json::from_str::<Value>(body).ok().and_then(|v| {
         sse::message(&v["error"])
             .or_else(|| v["error"].as_str().map(str::to_owned))
@@ -534,9 +553,41 @@ mod tests {
             .await
             .unwrap_err();
         match err {
-            ApiError::Message(msg) => assert_eq!(msg, "You've hit your usage limit. (HTTP 429)"),
+            ApiError::Message(msg) => assert_eq!(
+                msg,
+                "You've hit your ChatGPT usage limit. Try again later. (HTTP 429)"
+            ),
             other => panic!("unexpected {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn reports_usage_limits_from_headers() {
+        let (base, _) = serve_once(
+            "200 OK",
+            "text/event-stream\r\nx-codex-primary-used-percent: 42\r\nx-codex-primary-window-minutes: 300\r\nx-codex-secondary-used-percent: 7.5",
+            vec!["data: {\"type\":\"response.completed\",\"response\":{}}\n\n"],
+        )
+        .await;
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = seen.clone();
+        let client = client(&base).on_limits(Arc::new(move |l| sink.lock().unwrap().push(l)));
+        client
+            .complete(SideRequest {
+                model: "m".into(),
+                effort: None,
+                instructions: String::new(),
+                input: "hi".into(),
+                format: None,
+            })
+            .await
+            .unwrap();
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        let primary = seen[0].primary.as_ref().unwrap();
+        assert_eq!(primary.used_percent, 42.0);
+        assert_eq!(primary.window_minutes, Some(300));
+        assert_eq!(seen[0].secondary.as_ref().unwrap().used_percent, 7.5);
     }
 
     #[tokio::test]

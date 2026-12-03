@@ -101,6 +101,7 @@ pub(super) fn session(ui: &mut egui::Ui, props: &InspectorProps<'_>, actions: &m
         model_row(ui, props, actions);
         effort_row(ui, props, actions);
         permissions_row(ui, props.permission_mode, actions);
+        super::limits::rows(ui, props.limits);
 
         if let Some(total) = total_usage(messages) {
             tiles(

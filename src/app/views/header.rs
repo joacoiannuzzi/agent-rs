@@ -11,6 +11,7 @@ use crate::app::theme::{self, Icon};
 use crate::app::workspace;
 use crate::auth::Account;
 use crate::chats::Chat;
+use crate::codex::{RateLimits, limits};
 use crate::settings::Settings;
 
 /// Widest the folder button gets before its name is cut short.
@@ -27,6 +28,8 @@ pub struct HeaderProps<'a> {
     pub workspace: WorkspaceProps<'a>,
     /// MCP servers waiting for the user to sign in.
     pub mcp_sign_in: Vec<&'a str>,
+    /// The ChatGPT plan's usage limits, for a warning when one is nearly used up.
+    pub limits: Option<&'a RateLimits>,
 }
 
 /// The open chat's folder and the folder choices saved in settings.
@@ -100,6 +103,7 @@ pub fn show(ui: &mut egui::Ui, props: HeaderProps<'_>) -> Option<Action> {
             }
             theme_picker(ui, props.theme, &mut action);
             mcp_sign_in(ui, &props.mcp_sign_in, &mut action);
+            limit_warning(ui, props.limits, props.inspector_open, &mut action);
             let allowed = props.chat.map_or(0, |chat| {
                 chat.allowed_commands.len() + chat.allowed_tools.len()
             });
@@ -299,5 +303,43 @@ fn mcp_sign_in(ui: &mut egui::Ui, servers: &[&str], action: &mut Option<Action>)
         .clicked()
     {
         *action = Some(Action::OpenMcpSettings);
+    }
+}
+
+/// A warning when a usage limit is at least 90% used; clicking it opens the
+/// conversation info panel, which shows both limits.
+fn limit_warning(
+    ui: &mut egui::Ui,
+    limits: Option<&RateLimits>,
+    inspector_open: bool,
+    action: &mut Option<Action>,
+) {
+    let now = limits::now();
+    let Some((name, window)) = limits.and_then(|l| l.fullest(now)) else {
+        return;
+    };
+    if window.used_percent < 90.0 {
+        return;
+    }
+    let text = format!("{name}: {}% used", window.used_percent.round());
+    let hover = match window.resets_in(now) {
+        Some(when) => format!("Your ChatGPT plan's {} {when}.", name.to_lowercase()),
+        None => format!(
+            "Your ChatGPT plan's {} is nearly used up.",
+            name.to_lowercase()
+        ),
+    };
+    let color = ui.visuals().error_fg_color;
+    let button = egui::Button::new(RichText::new(text).size(12.5).color(color))
+        .fill(color.gamma_multiply(0.14))
+        .stroke(Stroke::NONE)
+        .corner_radius(CornerRadius::same(12));
+    let response = ui.add(button).on_hover_text(hover);
+    if !inspector_open
+        && response
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+    {
+        *action = Some(Action::ToggleInspector);
     }
 }

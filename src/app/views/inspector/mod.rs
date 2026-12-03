@@ -10,6 +10,7 @@
 mod activity;
 mod context;
 mod environment;
+mod limits;
 mod overview;
 #[cfg(test)]
 mod ui_tests;
@@ -27,7 +28,7 @@ use crate::app::git_info::GitInfo;
 use crate::app::theme::{self, Icon};
 use crate::app::views::context_meter::ContextMeter;
 use crate::chats::Chat;
-use crate::codex::ModelInfo;
+use crate::codex::{ModelInfo, RateLimits};
 use crate::conversation::Conversation;
 use crate::mcp::Server;
 use crate::permissions::PermissionMode;
@@ -85,6 +86,8 @@ pub struct InspectorProps<'a> {
     /// AGENTS.md and CLAUDE.md files sent with the system prompt; `None`
     /// while they are turned off in Settings.
     pub project_docs: Option<&'a [DocFile]>,
+    /// The ChatGPT plan's usage limits; `None` until a response reports them.
+    pub limits: Option<&'a RateLimits>,
 }
 
 pub fn show(ui: &mut egui::Ui, props: &InspectorProps<'_>) -> Vec<Action> {

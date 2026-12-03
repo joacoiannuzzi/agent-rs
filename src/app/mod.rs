@@ -95,6 +95,8 @@ pub struct AgentApp {
     project_docs: project_docs::ProjectDocsState,
     /// Git details of the open chat's folder, refreshed in the background.
     git: git_info::GitWatcher,
+    /// The ChatGPT plan's usage limits from the latest response. Not saved.
+    rate_limits: Option<crate::codex::RateLimits>,
 }
 
 impl AgentApp {
@@ -143,6 +145,7 @@ impl AgentApp {
             skills: skills::SkillsState::new(cc.egui_ctx.clone()),
             project_docs: project_docs::ProjectDocsState::new(cc.egui_ctx.clone()),
             git: git_info::GitWatcher::new(cc.egui_ctx.clone()),
+            rate_limits: None,
         }
     }
 
@@ -236,6 +239,7 @@ impl AgentApp {
                 call_id,
                 result,
             } => self.on_reviewed(id, &call_id, result),
+            BackendEvent::Limits(limits) => self.rate_limits = Some(limits),
         }
     }
 
@@ -424,6 +428,7 @@ impl AgentApp {
         self.backend.sign_out();
         self.account = None;
         self.models = ModelsState::Loading;
+        self.rate_limits = None;
         self.login = LoginState::Idle { error };
     }
 
@@ -485,6 +490,7 @@ impl AgentApp {
                         settings: &self.settings,
                     },
                     mcp_sign_in: self.backend.mcp().needing_sign_in(),
+                    limits: self.rate_limits.as_ref(),
                 };
                 actions.extend(views::header::show(ui, props));
             });
