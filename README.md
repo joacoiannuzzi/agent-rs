@@ -124,7 +124,11 @@ src/
   permissions/
     mod.rs           permission modes (Ask, Auto, Bypass), calls to check
     lex.rs           small shell lexer for the rules
-    rules.rs         Auto mode's local rules: read-only commands, risky patterns
+    rules/mod.rs     Auto mode's local rules: checking a command or patch
+    rules/read_only.rs  commands that only read: inspection tools, read-only git
+    rules/danger.rs  risky patterns that always ask: sudo, broad rm, force-push, …
+    rules/places.rs  where paths point: inside the chat folder, broad, credentials files
+    rules/words.rs   a command's words: past wrappers, git subcommands, options
     saved.rs         saved "always allow" rules per project folder: exact, prefix, MCP tool
     classifier.rs    Auto mode's model check: prompt, model choice, answer parsing
   app/
