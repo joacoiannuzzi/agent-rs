@@ -147,4 +147,6 @@ pub enum Action {
     RefreshSkills,
     /// Turn a skill on or off, by name.
     SetSkillEnabled(String, bool),
+    /// Send AGENTS.md and CLAUDE.md files to the model, or not.
+    SetProjectInstructions(bool),
 }

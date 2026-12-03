@@ -30,6 +30,7 @@ pub struct PanelProps<'a> {
 pub fn color(category: Category) -> Color32 {
     match category {
         Category::System => Color32::from_rgb(120, 132, 156),
+        Category::Instructions => Color32::from_rgb(110, 150, 90),
         Category::Tools => Color32::from_rgb(139, 108, 239),
         Category::Summary => Color32::from_rgb(196, 150, 60),
         Category::User => Color32::from_rgb(59, 130, 246),

@@ -10,6 +10,7 @@ mod hint;
 mod inspector;
 mod mcp;
 mod mcp_form;
+mod project_docs;
 mod settings_ui;
 mod skills;
 mod state;
@@ -91,6 +92,7 @@ pub struct AgentApp {
     hint: hint::HintState,
     /// Skills found for the open chat's folder.
     skills: skills::SkillsState,
+    project_docs: project_docs::ProjectDocsState,
     /// Git details of the open chat's folder, refreshed in the background.
     git: git_info::GitWatcher,
 }
@@ -139,6 +141,7 @@ impl AgentApp {
             transcript: Default::default(),
             hint: Default::default(),
             skills: skills::SkillsState::new(cc.egui_ctx.clone()),
+            project_docs: project_docs::ProjectDocsState::new(cc.egui_ctx.clone()),
             git: git_info::GitWatcher::new(cc.egui_ctx.clone()),
         }
     }
@@ -376,6 +379,7 @@ impl AgentApp {
             Action::DismissTask(id) => self.tasks.dismiss(&id),
             Action::SendTaskInput(id, text) => self.send_task_input_by_user(&id, &text),
             Action::RefreshSkills => self.refresh_skills(),
+            Action::SetProjectInstructions(on) => self.set_project_instructions(on),
             Action::SetSkillEnabled(name, on) => self.set_skill_enabled(name, on),
         }
     }
@@ -585,6 +589,7 @@ impl eframe::App for AgentApp {
             self.handle_event(event);
         }
         self.poll_skills();
+        self.poll_project_docs();
         self.notify_changes(ui.ctx(), attention);
         let preference = theme_preference(self.settings.theme);
         if ui.ctx().options(|o| o.theme_preference) != preference {

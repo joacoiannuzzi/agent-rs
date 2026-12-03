@@ -10,6 +10,7 @@ mod conversation;
 mod fs_util;
 mod mcp;
 mod permissions;
+mod project_docs;
 mod settings;
 mod skills;
 mod tasks;

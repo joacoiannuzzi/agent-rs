@@ -54,6 +54,7 @@ src/
   attachment.rs      files and images attached to messages
   fs_util.rs         private atomic file writes
   settings.rs        saved preferences (model, effort; never credentials)
+  project_docs.rs    AGENTS.md / CLAUDE.md discovery, size limit, the prompt section
   auth/
     oauth.rs         PKCE login, loopback callback (shared with MCP sign-in), token exchange and refresh
     storage.rs       session file (0600, atomic writes)
@@ -123,6 +124,7 @@ src/
     transcript.rs    edit, regenerate and branch
     ui_tools.rs      pinned plan, answering questions, 1–4 shortcuts
     skills.rs        skill scans off the UI thread, on/off, load_skill runs
+    project_docs.rs  project instructions read off the UI thread, per folder
     action.rs        actions views emit
     state.rs         login, models, composer state
     theme.rs         colors, fonts, spacing
@@ -335,6 +337,20 @@ with the message, shown as a **Skill** chip. **Settings → Skills** lists what 
 turns skills on or off, shows folders that couldn't be read, and looks again with
 **Refresh**; skills are also looked for again when the chat's folder changes.
 
+## Project instructions
+
+Like the Codex CLI and Claude Code, agent-rs sends `AGENTS.md` and `CLAUDE.md` files to the
+model with the system prompt, in a section that names each file. Your own come first
+(`~/.codex/AGENTS.md`, then `~/.claude/CLAUDE.md`), then the project's: from the git root
+(the nearest folder above the chat's folder holding `.git`; outside a repository, the
+chat's folder alone) down to the chat's folder, taking `AGENTS.override.md`, else
+`AGENTS.md`, else `CLAUDE.md` in each. They are read off the UI thread, again every few
+seconds while a chat in that folder is open, and sub-agents get them too. All of them
+together are capped at 32 KiB; a file that doesn't fit is cut or left out, and the model
+is told. The **Environment** section of the info panel lists them (click to open one), the
+context panel counts them as **Project instructions**, and **Use AGENTS.md / CLAUDE.md** in
+Settings → Chats turns them off.
+
 ## Session
 
 The session is stored at `<config dir>/agent-rs/auth.json`
@@ -380,7 +396,8 @@ the chat, in flat sections of icon rows:
   **Compact** and **Details**.
 - **Background tasks** (output, reports, **Stop**) and the **Plan**, when there are any.
 - **Environment**: the folder (a menu to reveal it, copy its path, change it or use it for
-  new chats), its git branch, uncommitted changes and last commit, and the system.
+  new chats), its git branch, uncommitted changes and last commit, the system, and the
+  project instructions files sent to the model.
 - **Activity**: tool calls by kind, the files patches changed and the latest calls (click
   one to scroll to it).
 - **MCP servers** (click one to reconnect, turn it off or edit it), **Skills** and
@@ -398,7 +415,7 @@ reply; it turns amber at 75% and red at 90%. The window comes from the model lis
 per-model fallback in `codex/models.rs`.
 
 Click the ring for the **Context** panel: what fills the window, measured on the request the
-next round would send (system prompt and environment, tool definitions, your messages,
+next round would send (system prompt and environment, project instructions, tool definitions, your messages,
 attachments, replies, reasoning sent back, tool calls and results, the summary). Counts are
 estimates from text length (images at a fixed 765 tokens), scaled to match the tokens the
 last reply reported. It lists the largest items (**Show** scrolls the chat to one) and

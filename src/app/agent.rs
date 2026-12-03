@@ -570,7 +570,7 @@ approval; prefer them over shell commands for looking at files.\n{}\n{}",
             text.push('\n');
             text.push_str(&note);
         }
-        text + &self.skills_environment()
+        text + &self.skills_environment() + &self.project_docs_section(workdir)
     }
 }
 

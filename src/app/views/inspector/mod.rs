@@ -31,6 +31,7 @@ use crate::codex::ModelInfo;
 use crate::conversation::Conversation;
 use crate::mcp::Server;
 use crate::permissions::PermissionMode;
+use crate::project_docs::DocFile;
 use crate::skills::Skill;
 use crate::tasks::Task;
 use crate::tools::plan::Plan;
@@ -81,6 +82,9 @@ pub struct InspectorProps<'a> {
     pub skills: Vec<&'a Skill>,
     /// Git details of `workdir`; `None` while unknown or outside a repository.
     pub git: Option<&'a GitInfo>,
+    /// AGENTS.md and CLAUDE.md files sent with the system prompt; `None`
+    /// while they are turned off in Settings.
+    pub project_docs: Option<&'a [DocFile]>,
 }
 
 pub fn show(ui: &mut egui::Ui, props: &InspectorProps<'_>) -> Vec<Action> {

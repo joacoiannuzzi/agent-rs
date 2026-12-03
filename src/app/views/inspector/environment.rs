@@ -17,6 +17,7 @@ use crate::app::views::header::folder_name;
 use crate::app::views::mcp_settings::{CONNECTED, WAITING};
 use crate::app::workspace;
 use crate::mcp::{Server, ServerStatus};
+use crate::project_docs::DocFile;
 use crate::skills::Skill;
 
 /// Most skills listed before the rest are summed up.
@@ -41,6 +42,7 @@ pub(super) fn workspace(ui: &mut egui::Ui, props: &InspectorProps<'_>, actions: 
             git_rows(ui, git);
         }
         system_row(ui);
+        instructions_row(ui, props.project_docs, actions);
     });
 }
 
@@ -269,6 +271,95 @@ fn system_row(ui: &mut egui::Ui) {
         Sense::hover(),
     )
     .on_hover_text(hover);
+}
+
+/// The AGENTS.md and CLAUDE.md files the model gets: how many, each path on
+/// hover, and a menu that opens one.
+fn instructions_row(ui: &mut egui::Ui, files: Option<&[DocFile]>, actions: &mut Vec<Action>) {
+    const LABEL: &str = "Project instructions";
+    let (files, value, hover) = match files {
+        None => (
+            &[][..],
+            "Off".to_owned(),
+            "AGENTS.md and CLAUDE.md files are turned off in Settings → Chats.".to_owned(),
+        ),
+        Some([]) => (
+            &[][..],
+            "None".to_owned(),
+            "No AGENTS.md or CLAUDE.md applies to this folder: none in ~/.codex or ~/.claude, \
+             or from the repository root down to here."
+                .to_owned(),
+        ),
+        Some(files) => (files, files_value(files), files_hover(files)),
+    };
+    if files.is_empty() {
+        item(
+            ui,
+            Lead::Icon(Icon::File),
+            LABEL,
+            Some(RichText::new(value)),
+            Sense::hover(),
+        )
+        .on_hover_text(hover);
+        return;
+    }
+    menu_row(
+        ui,
+        Lead::Icon(Icon::File),
+        LABEL,
+        Some(RichText::new(value)),
+        &hover,
+        |ui| {
+            for file in files {
+                let folder = file
+                    .path
+                    .parent()
+                    .map_or_else(String::new, |dir| format!(" in {}", folder_name(dir)));
+                let label = format!("Open {}{folder}", file_name(&file.path));
+                // Opening the path opens the file in the system's default app.
+                if menu_entry(ui, Some(Icon::File), &label) {
+                    actions.push(Action::RevealWorkdir(file.path.clone()));
+                }
+            }
+        },
+    );
+}
+
+/// `AGENTS.md` for one file, `3 files` for more.
+fn files_value(files: &[DocFile]) -> String {
+    match files {
+        [file] => file_name(&file.path),
+        _ => format!("{} files", files.len()),
+    }
+}
+
+/// Each file's path, with a note on those cut by the size limit.
+fn files_hover(files: &[DocFile]) -> String {
+    let lines: Vec<String> = files
+        .iter()
+        .map(|file| {
+            let note = if file.left_out() {
+                " (left out: over the size limit)"
+            } else if file.truncated {
+                " (cut short: over the size limit)"
+            } else {
+                ""
+            };
+            format!("{}{note}", file.path.display())
+        })
+        .collect();
+    format!(
+        "Sent to the model with the system prompt:\n{}",
+        lines.join("\n")
+    )
+}
+
+/// A path's last part, like `AGENTS.md`.
+fn file_name(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    )
 }
 
 /// This system's name, as people write it.

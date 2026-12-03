@@ -30,6 +30,9 @@ pub struct Settings {
     pub disabled_skills: Vec<String>,
     /// The model Auto mode checks calls with; `None` picks a small one.
     pub classifier_model: Option<String>,
+    /// Send the AGENTS.md and CLAUDE.md files that apply to a chat's folder
+    /// to the model with the system prompt.
+    pub project_instructions: bool,
 }
 
 impl Default for Settings {
@@ -47,6 +50,7 @@ impl Default for Settings {
             suggest_next: true,
             disabled_skills: Vec::new(),
             classifier_model: None,
+            project_instructions: true,
         }
     }
 }

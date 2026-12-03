@@ -19,6 +19,7 @@ use crate::codex::{ModelInfo, Usage};
 use crate::conversation::{Conversation, Part, Status, ToolKind, ToolRun, ToolState};
 use crate::mcp::{Server, ServerStatus};
 use crate::permissions::PermissionMode;
+use crate::project_docs::{DocFile, Scope};
 use crate::skills::{Skill, Source};
 use crate::tasks::{TaskKind, TaskStatus, Tasks};
 use crate::tools::plan::{Plan, PlanStep, StepStatus};
@@ -42,6 +43,7 @@ struct Fixture {
     servers: Vec<Server>,
     skills: Vec<Skill>,
     git: Option<GitInfo>,
+    project_docs: Vec<DocFile>,
     dark: bool,
     actions: Vec<Action>,
 }
@@ -68,6 +70,7 @@ impl Fixture {
             servers: Vec::new(),
             skills: Vec::new(),
             git: None,
+            project_docs: Vec::new(),
             dark: false,
             actions: Vec::new(),
         }
@@ -167,6 +170,7 @@ impl Fixture {
             mcp_servers: &self.servers,
             skills: self.skills.iter().collect(),
             git: self.git.as_ref(),
+            project_docs: Some(&self.project_docs),
         }
     }
 }
@@ -979,6 +983,44 @@ fn git_edge_cases() {
         Some("Upstream gone")
     );
     assert!(has(&harness, "No uncommitted changes"));
+}
+
+#[test]
+fn project_instructions_row_counts_files_and_opens_one() {
+    let harness = Fixture::new().harness();
+    assert_eq!(
+        harness
+            .get_by_label("Project instructions")
+            .value()
+            .as_deref(),
+        Some("None")
+    );
+
+    let doc = |path: &str| DocFile {
+        path: PathBuf::from(path),
+        scope: Scope::Project,
+        text: "Run the checks.".into(),
+        truncated: false,
+    };
+    let mut fixture = Fixture::new();
+    fixture.project_docs = vec![
+        doc("/Users/someone/.codex/AGENTS.md"),
+        doc("/repo/CLAUDE.md"),
+    ];
+    let mut harness = fixture.harness();
+    assert_eq!(
+        harness
+            .get_by_label("Project instructions")
+            .value()
+            .as_deref(),
+        Some("2 files")
+    );
+    click(&mut harness, "Project instructions");
+    click(&mut harness, "Open CLAUDE.md in repo");
+    let actions = take(&mut harness);
+    assert!(
+        matches!(&actions[..], [Action::RevealWorkdir(path)] if path == &PathBuf::from("/repo/CLAUDE.md"))
+    );
 }
 
 #[test]
