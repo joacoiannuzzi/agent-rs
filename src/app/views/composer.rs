@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use eframe::egui::{self, CornerRadius, Margin, RichText, vec2};
+use eframe::egui::{self, CornerRadius, IntoAtoms, Margin, RichText, vec2};
 
 use super::attachments::{self, ChipClick};
 use super::centered_column;
@@ -20,6 +20,8 @@ pub struct ComposerProps<'a> {
     pub models: &'a ModelsState,
     pub settings: &'a Settings,
     pub bypass_permissions: bool,
+    /// The guessed next message, shown dimmed while the box is empty.
+    pub hint: Option<&'a str>,
     /// The open chat's messages, for prompt history.
     pub messages: &'a [Message],
 }
@@ -38,6 +40,13 @@ pub fn show(
     let input_id = input_id();
     take_dropped_and_pasted(ui, composer);
     composer.browse_history(ui, props.messages);
+    let hint = props
+        .hint
+        .filter(|_| !props.busy && composer.text.is_empty());
+    if let Some(text) = hint {
+        composer.accept_hint(ui, input_id, text);
+    }
+    let hint = hint.filter(|_| composer.text.is_empty());
 
     // Enter sends; Shift+Enter falls through to the text edit as a newline.
     // `consume_key` ignores extra Shift, so Shift is checked here first.
@@ -88,9 +97,9 @@ pub fn show(
                             bottom: pad.round() as i8,
                         }))
                         .desired_rows(1)
-                        .hint_text(
-                            RichText::new("Message agent-rs").color(theme::muted(ui.visuals())),
-                        )
+                        .hint_text(placeholder(ui, hint))
+                        // Tab takes the hint instead of moving focus.
+                        .lock_focus(hint.is_some())
                         .desired_width(ui.available_width() - button_size - 8.0)
                         .show(ui);
                     composer.galley = Some(output.galley.clone());
@@ -127,8 +136,13 @@ pub fn show(
                 ui,
                 |ui| {
                     ui.add_space(8.0);
+                    let keys = if hint.is_some() {
+                        "Tab to use the suggestion · Enter to send"
+                    } else {
+                        "Enter to send · Shift+Enter for a new line"
+                    };
                     ui.label(
-                        RichText::new("Enter to send · Shift+Enter for a new line")
+                        RichText::new(keys)
                             .small()
                             .color(theme::muted(ui.visuals())),
                     );
@@ -142,6 +156,19 @@ pub fn show(
             );
     });
     action
+}
+
+/// The dimmed text in the empty box: the hint with its key, or the usual prompt.
+fn placeholder(ui: &egui::Ui, hint: Option<&str>) -> egui::Atoms<'static> {
+    let muted = theme::muted(ui.visuals());
+    match hint {
+        Some(text) => (
+            RichText::new(text.to_owned()).color(muted),
+            RichText::new("Tab").small().color(muted),
+        )
+            .into_atoms(),
+        None => RichText::new("Message agent-rs").color(muted).into_atoms(),
+    }
 }
 
 /// Empties the composer into a send action.

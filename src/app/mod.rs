@@ -4,6 +4,7 @@ mod action;
 mod agent;
 mod composer_state;
 mod context;
+mod hint;
 mod settings_ui;
 mod state;
 mod theme;
@@ -67,6 +68,8 @@ pub struct AgentApp {
     context: context::ContextState,
     /// Find bar, message being edited and scrolling in the chat view.
     transcript: views::chat::TranscriptState,
+    /// The guessed next message shown in the empty message box.
+    hint: hint::HintState,
 }
 
 impl AgentApp {
@@ -107,6 +110,7 @@ impl AgentApp {
             settings_ui: settings_ui::SettingsUi::default(),
             context: context::ContextState::default(),
             transcript: Default::default(),
+            hint: Default::default(),
         }
     }
 
@@ -156,6 +160,11 @@ impl AgentApp {
                 // The first-message title stays; nothing for the user to do.
                 Err(error) => eprintln!("Could not generate a chat title: {error}"),
             },
+            BackendEvent::Hint {
+                chat_id,
+                request,
+                result,
+            } => self.on_hint(&chat_id, request, result),
             BackendEvent::LoginUrl { id, url } => {
                 if self.backend.is_current_login(id) {
                     self.login = LoginState::Waiting { url: Some(url) };
@@ -278,6 +287,7 @@ impl AgentApp {
             Action::CloseSettings => self.set_settings_open(false),
             Action::SetZoom(zoom) => self.set_zoom(zoom),
             Action::SetNotifications(on) => self.set_notifications(on),
+            Action::SetSuggestNext(on) => self.set_suggest_next(on),
             Action::ExportChat(id, format) => self.export_chat(&id, format),
             Action::ImportChat => self.import_chat(),
             Action::RevealChatsFolder => self.reveal_chats_folder(),
@@ -302,6 +312,7 @@ impl AgentApp {
         self.current = id;
         self.composer.focus = true;
         self.composer.history.reset();
+        self.hint.clear();
     }
 
     fn persist(&mut self, id: &str) {
@@ -399,6 +410,7 @@ impl AgentApp {
             });
 
         self.share_context_meter(ui.ctx());
+        self.dismiss_hint_if_typed();
         egui::Panel::bottom("composer")
             .frame(egui::Frame::new().fill(palette.panel).inner_margin(Margin {
                 left: 16,
@@ -414,6 +426,7 @@ impl AgentApp {
                     models: &self.models,
                     settings: &self.settings,
                     bypass_permissions: self.bypass_permissions,
+                    hint: self.hint.visible(self.current.as_deref()),
                     messages: self
                         .current
                         .as_deref()

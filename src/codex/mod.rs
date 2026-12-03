@@ -3,6 +3,7 @@
 
 mod client;
 mod compact;
+mod hint;
 mod input;
 mod models;
 mod sse;
@@ -11,6 +12,7 @@ mod usage;
 
 pub use client::{ApiError, ChatRequest, CodexClient};
 pub use compact::{CompactRequest, transcript};
+pub use hint::{HintRequest, hint_transcript};
 pub use input::conversation_input;
 pub use models::ModelInfo;
 pub use sse::StreamEvent;

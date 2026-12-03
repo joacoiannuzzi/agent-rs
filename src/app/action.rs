@@ -40,6 +40,8 @@ pub enum Action {
     /// Text size as a zoom factor; clamped to the allowed range.
     SetZoom(f32),
     SetNotifications(bool),
+    /// Turn next-message hints in the message box on or off.
+    SetSuggestNext(bool),
     /// Save a chat to a file the user picks.
     ExportChat(String, crate::chats::ExportFormat),
     /// Pick a JSON export and add it as a new chat.

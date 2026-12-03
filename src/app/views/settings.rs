@@ -245,6 +245,18 @@ fn chats(ui: &mut egui::Ui, props: &SettingsProps<'_>, actions: &mut Vec<Action>
     );
     ui.add_space(14.0);
 
+    heading(ui, "Suggestions");
+    let mut on = props.settings.suggest_next;
+    if ui.checkbox(&mut on, "Suggest next message").changed() {
+        actions.push(Action::SetSuggestNext(on));
+    }
+    hint(
+        ui,
+        "After a reply, shows a likely next message in the empty message box. \
+         Press Tab to use it.",
+    );
+    ui.add_space(14.0);
+
     heading(ui, "Import and export");
     if ui.button("Import chat…").clicked() {
         actions.push(Action::ImportChat);
@@ -300,6 +312,7 @@ fn shortcut_list() -> Vec<(&'static str, String)> {
         ("Send message", "Enter".into()),
         ("New line in message", "Shift+Enter".into()),
         ("Previous or next sent message", "↑ / ↓".into()),
+        ("Use the suggested message", "Tab".into()),
         ("Stop the reply", "Esc".into()),
         ("Approve command", shortcut("Enter")),
         ("Deny command", "Esc".into()),
