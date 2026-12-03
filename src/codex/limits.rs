@@ -119,10 +119,12 @@ fn window(headers: &HeaderMap, which: &str, now: i64) -> Option<LimitWindow> {
         .and_then(|v| v.parse::<i64>().ok())
         .filter(|&at| at > 0)
         .or_else(|| {
-            // Older backends sent a countdown instead of a time.
+            // Older backends sent a countdown instead of a time. A plan with
+            // a single window sends the other one as `reset-at: ""` and
+            // `reset-after-seconds: 0`, which is no reset time at all.
             header("reset-after-seconds")
                 .and_then(|v| v.parse::<i64>().ok())
-                .filter(|&secs| secs >= 0)
+                .filter(|&secs| secs > 0)
                 .map(|secs| now.saturating_add(secs))
         });
     let has_data = used_percent > 0.0 || window_minutes.is_some() || resets_at.is_some();
@@ -262,6 +264,30 @@ mod tests {
         assert_eq!(windows[1].0, "Weekly limit");
         assert_eq!(windows[1].1.used_percent, 91.0);
         assert_eq!(limits.fullest(NOW).unwrap().0, "Weekly limit");
+    }
+
+    /// What the backend sends for a plan with only a weekly window.
+    #[test]
+    fn ignores_the_unused_window_of_a_single_window_plan() {
+        let limits = RateLimits::from_headers(
+            &headers(&[
+                ("x-codex-primary-used-percent", "1"),
+                ("x-codex-secondary-used-percent", "0"),
+                ("x-codex-primary-window-minutes", "10080"),
+                ("x-codex-secondary-window-minutes", "0"),
+                ("x-codex-primary-reset-after-seconds", "581587"),
+                ("x-codex-secondary-reset-after-seconds", "0"),
+                ("x-codex-primary-reset-at", "1800581587"),
+                ("x-codex-secondary-reset-at", ""),
+            ]),
+            NOW,
+        )
+        .unwrap();
+        assert_eq!(limits.secondary, None);
+        let windows = limits.windows();
+        assert_eq!(windows.len(), 1);
+        assert_eq!(windows[0].0, "Weekly limit");
+        assert_eq!(windows[0].1.resets_at, Some(1_800_581_587));
     }
 
     #[test]
