@@ -7,6 +7,7 @@ use crate::app::action::Action;
 use crate::app::settings_ui::{Alert, MAX_ZOOM, MIN_ZOOM, Section, SettingsUi};
 use crate::app::state::ModelsState;
 use crate::app::theme;
+use crate::mcp::McpManager;
 use crate::settings::Settings;
 
 const NAV_WIDTH: f32 = 150.0;
@@ -17,6 +18,7 @@ pub struct SettingsProps<'a> {
     pub models: &'a ModelsState,
     /// Where chats are saved, if anywhere.
     pub chats_dir: Option<&'a Path>,
+    pub mcp: &'a McpManager,
 }
 
 /// The settings window: a list of sections on the left, the chosen one on the right.
@@ -60,6 +62,9 @@ pub fn show(ctx: &egui::Context, state: &mut SettingsUi, props: SettingsProps<'_
                                 Section::Appearance => appearance(ui, state, &props, &mut actions),
                                 Section::Chats => chats(ui, &props, &mut actions),
                                 Section::Notifications => notifications(ui, &props, &mut actions),
+                                Section::Mcp => {
+                                    super::mcp_settings::show(ui, props.mcp, &mut actions)
+                                }
                                 Section::Shortcuts => shortcuts(ui),
                                 Section::About => about(ui, &props, &mut actions),
                             }
@@ -81,6 +86,7 @@ fn nav(ui: &mut egui::Ui, section: &mut Section) {
         (Section::Appearance, "Appearance"),
         (Section::Chats, "Chats"),
         (Section::Notifications, "Notifications"),
+        (Section::Mcp, "MCP servers"),
         (Section::Shortcuts, "Keyboard shortcuts"),
         (Section::About, "About"),
     ] {

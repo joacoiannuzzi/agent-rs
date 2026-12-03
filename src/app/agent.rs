@@ -11,6 +11,7 @@ use super::AgentApp;
 use crate::attachment::Attachment;
 use crate::codex::{ChatRequest, StreamEvent, TitleRequest, conversation_input};
 use crate::conversation::{Message, Part, Status, ToolKind, ToolRun, ToolState, WebSearch};
+use crate::mcp::{self, McpOutput};
 use crate::tools;
 use crate::tools::files::{self, FileCall, FileOutput};
 use crate::tools::patch::{self, PatchOutput};
@@ -21,6 +22,7 @@ const MAX_TOOL_ROUNDS: usize = 50;
 
 const DENIED_COMMAND: &str = "The user declined to run this command.";
 const DENIED_PATCH: &str = "The user declined to apply this patch.";
+const DENIED_MCP: &str = "The user declined to run this tool.";
 
 impl AgentApp {
     pub(super) fn send(&mut self, text: String) {
@@ -102,12 +104,16 @@ impl AgentApp {
                 }
             }
             StreamEvent::Item(item) => {
+                let run = tool_run_from(&item).map(|run| self.check_mcp_call(run));
+                let mcp_read_only = run.as_ref().is_some_and(|run| {
+                    run.kind == ToolKind::Mcp && self.backend.mcp().is_read_only(&run.name)
+                });
                 let mut pending = None;
                 if let Some(reply) = self.streaming_reply() {
                     if let Some(search) = WebSearch::from_item(&item) {
                         reply.update_search(search);
                     }
-                    if let Some(run) = tool_run_from(&item) {
+                    if let Some(run) = run {
                         if run.state == ToolState::Pending {
                             pending = Some((run.call_id.clone(), run.kind));
                         }
@@ -115,11 +121,15 @@ impl AgentApp {
                     }
                     reply.items.push(item);
                 }
+                // Whether a call runs now or waits for the user.
                 match pending {
-                    // Reading never needs approval.
+                    // Reading never needs approval, nor do MCP tools that say they only read.
                     Some((call_id, ToolKind::Read)) => self.run_tool(&call_id, false),
+                    Some((call_id, ToolKind::Mcp)) if mcp_read_only => {
+                        self.run_tool(&call_id, false)
+                    }
                     Some((call_id, _)) if self.bypass_permissions => self.run_tool(&call_id, true),
-                    Some((_, ToolKind::Shell)) => self.run_allowed_tools(),
+                    Some((_, ToolKind::Shell | ToolKind::Mcp)) => self.run_allowed_tools(),
                     _ => {}
                 }
             }
@@ -145,23 +155,32 @@ impl AgentApp {
     }
 
     /// Runs a waiting shell command, and from now on runs the same command in
-    /// the same folder without asking, for the rest of the chat. Patches are
-    /// never allowed this way.
+    /// the same folder without asking, for the rest of the chat. An MCP tool is
+    /// allowed by name, whatever its arguments. Patches are never allowed this way.
     pub(super) fn always_allow_tool(&mut self, call_id: &str) {
         let Some(id) = self.streaming.clone() else {
             return;
         };
         let dir = self.workdir_for(Some(&id));
-        let Some((command, command_dir)) = self
+        let Some((kind, name, command, command_dir)) = self
             .streaming_reply()
             .and_then(|reply| reply.tool_mut(call_id))
-            .filter(|run| run.kind == ToolKind::Shell && run.state == ToolState::Pending)
-            .map(|run| (run.command.clone(), command_dir(run, &dir)))
+            .filter(|run| {
+                matches!(run.kind, ToolKind::Shell | ToolKind::Mcp)
+                    && run.state == ToolState::Pending
+            })
+            .map(|run| {
+                let dir = command_dir(run, &dir);
+                (run.kind, run.name.clone(), run.command.clone(), dir)
+            })
         else {
             return;
         };
         if let Some(chat) = self.chats.get_mut(&id) {
-            chat.allow(&command, &command_dir);
+            match kind {
+                ToolKind::Mcp => chat.allow_tool(&name),
+                _ => chat.allow(&command, &command_dir),
+            }
         }
         self.persist(&id);
         self.run_tool(call_id, false);
@@ -169,25 +188,22 @@ impl AgentApp {
         self.run_allowed_tools();
     }
 
-    /// Runs the waiting shell commands that the chat always allows.
+    /// Runs the waiting shell commands and MCP tools that the chat always allows.
     fn run_allowed_tools(&mut self) {
         let Some(id) = self.streaming.clone() else {
             return;
         };
         let dir = self.workdir_for(Some(&id));
-        let waiting: Vec<(String, String, PathBuf)> = self
+        let waiting: Vec<ToolRun> = self
             .streaming_reply()
             .map(|reply| {
                 reply
                     .tools()
-                    .filter(|run| run.kind == ToolKind::Shell && run.state == ToolState::Pending)
-                    .map(|run| {
-                        (
-                            run.call_id.clone(),
-                            run.command.clone(),
-                            command_dir(run, &dir),
-                        )
+                    .filter(|run| {
+                        matches!(run.kind, ToolKind::Shell | ToolKind::Mcp)
+                            && run.state == ToolState::Pending
                     })
+                    .cloned()
                     .collect()
             })
             .unwrap_or_default();
@@ -196,8 +212,11 @@ impl AgentApp {
         };
         let allowed: Vec<String> = waiting
             .into_iter()
-            .filter(|(_, command, dir)| chat.allows(command, dir))
-            .map(|(call_id, ..)| call_id)
+            .filter(|run| match run.kind {
+                ToolKind::Mcp => chat.allows_tool(&run.name),
+                _ => chat.allows(&run.command, &command_dir(run, &dir)),
+            })
+            .map(|run| run.call_id)
             .collect();
         for call_id in allowed {
             self.run_tool(&call_id, true);
@@ -257,6 +276,14 @@ impl AgentApp {
                     .run_file_tool(call_id.to_owned(), call, workdir),
                 Err(text) => self.on_file_tool_finished(call_id, FileOutput { ok: false, text }),
             },
+            ToolKind::Mcp => {
+                let started =
+                    self.backend
+                        .run_mcp_tool(call_id.to_owned(), &run.name, &run.arguments);
+                if let Err(error) = started {
+                    self.on_mcp_tool_finished(call_id, McpOutput::error(error));
+                }
+            }
         }
     }
 
@@ -267,6 +294,7 @@ impl AgentApp {
                 let reason = match run.kind {
                     ToolKind::Shell | ToolKind::Read => DENIED_COMMAND,
                     ToolKind::Patch => DENIED_PATCH,
+                    ToolKind::Mcp => DENIED_MCP,
                 };
                 run.result = Some(reason.to_owned());
             }
@@ -324,6 +352,18 @@ impl AgentApp {
         self.advance_turn();
     }
 
+    pub(super) fn on_mcp_tool_finished(&mut self, call_id: &str, output: McpOutput) {
+        self.update_tool(call_id, |run| {
+            if run.state == ToolState::Running {
+                run.state = ToolState::Finished;
+                run.exit_code = Some(if output.ok { 0 } else { 1 });
+                run.result = Some(output.for_model());
+                run.output = output.for_display();
+            }
+        });
+        self.advance_turn();
+    }
+
     /// Moves the turn forward once the current round has streamed and every
     /// tool call in it has a result.
     fn advance_turn(&mut self) {
@@ -370,11 +410,13 @@ impl AgentApp {
         let Some(chat) = self.chats.get(chat_id) else {
             return;
         };
+        let mut tools = tools::specs(freeform);
+        tools.extend(self.backend.mcp().specs());
         let request = ChatRequest {
             model,
             effort: self.settings.effort.clone(),
             input: conversation_input(&chat.conversation),
-            tools: tools::specs(freeform),
+            tools,
             parallel_tool_calls: parallel,
             environment: self.environment(&self.workdir_for(Some(chat_id))),
         };
@@ -436,7 +478,7 @@ them first, so be careful with anything that changes files or settings"
         } else {
             "on. The user sees each command and patch and approves it before it runs"
         };
-        format!(
+        let mut text = format!(
             "Environment:\n- Operating system: {}\n- Shell: {}\n- Default working directory: {} \
 (the folder the user chose for this chat; commands and relative paths start here)\n\
 - Command approval: {approval}.\n- `read_files`, `list_dir` and `grep_files` only read and never need \
@@ -444,7 +486,12 @@ approval; prefer them over shell commands for looking at files.",
             std::env::consts::OS,
             shell::shell_name(),
             workdir.display()
-        )
+        );
+        if let Some(note) = self.backend.mcp().environment_note() {
+            text.push('\n');
+            text.push_str(&note);
+        }
+        text
     }
 }
 
@@ -531,6 +578,11 @@ fn prepare(
             let call = FileCall::parse(name, arguments)?;
             Ok((ToolKind::Read, call.describe(), None))
         }
+        // Whether the tool exists is checked against the connected servers later.
+        (name, false) if name.starts_with(mcp::PREFIX) => {
+            mcp::parse_arguments(arguments)?;
+            Ok((ToolKind::Mcp, name.to_owned(), None))
+        }
         _ => Err(format!(
             "Unknown tool `{name}`. The available tools are `{}`, `{}`, `{}`.",
             shell::NAME,
@@ -596,5 +648,23 @@ mod tests {
 
         let message = json!({"type": "message", "role": "assistant", "content": []});
         assert!(tool_run_from(&message).is_none());
+    }
+
+    #[test]
+    fn reads_mcp_calls_from_items() {
+        let call = json!({"type": "function_call", "call_id": "m1", "name": "mcp__fs__read",
+                          "arguments": "{\"path\":\"a.txt\"}"});
+        let run = tool_run_from(&call).unwrap();
+        assert_eq!(
+            (run.kind, run.state, run.custom),
+            (ToolKind::Mcp, ToolState::Pending, false)
+        );
+        assert_eq!(run.name, "mcp__fs__read");
+
+        let bad = json!({"type": "function_call", "call_id": "m2", "name": "mcp__fs__read",
+                         "arguments": "[1, 2]"});
+        let run = tool_run_from(&bad).unwrap();
+        assert_eq!(run.state, ToolState::Invalid);
+        assert!(run.result.unwrap().contains("JSON object"));
     }
 }

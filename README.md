@@ -71,6 +71,12 @@ src/
     client.rs        /responses streaming and /models against chatgpt.com/backend-api/codex
     sse.rs           server-sent events decoding
     models.rs        model list parsing
+  mcp/
+    mod.rs           McpManager: servers, their status and tools, calls
+    config.rs        mcp.json: the "mcpServers" config file
+    client.rs        JSON-RPC over stdio: initialize, tools/list, tools/call
+    names.rs         mcp__<server>__<tool> function names
+    output.rs        tool results as text for the model and the chat
   tools/
     shell.rs         exec_command: runs a command in your login shell
     patch.rs         apply_patch: parses and applies Codex-format patches
@@ -78,6 +84,7 @@ src/
   app/
     mod.rs           AgentApp: state, events, actions
     agent.rs         agent loop: model rounds, tool approval, results
+    mcp.rs           MCP events, reloading, the config file
     settings_ui.rs   settings window, text size, export/import, notifications
     context.rs       token usage, context meter, compaction
     workspace.rs     each chat's folder, approval shortcuts
@@ -106,6 +113,39 @@ the model picks another `workdir`, with no stdin and a 120-second timeout (the m
 for up to 10 minutes). Their output shows in the chat as it arrives. The model sees up to 16 KB of output; longer output keeps its start
 and end. A turn stops after 50 rounds of tool calls. **Stop** ends the turn and kills any
 running command.
+
+## MCP servers
+
+Connect [MCP](https://modelcontextprotocol.io) servers in
+`<config dir>/agent-rs/mcp.json` (`~/Library/Application Support/agent-rs/mcp.json` on
+macOS). It uses the `mcpServers` format other apps use, so entries can be pasted from them:
+
+```json
+{
+  "mcpServers": {
+    "filesystem": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "/path/to/folder"],
+      "env": { "SOME_TOKEN": "..." }
+    },
+    "old": { "command": "old-server", "disabled": true }
+  }
+}
+```
+
+Servers start when the app opens, through your login shell so PATH matches your terminal,
+from your home directory (or `cwd`). Each gets 60 seconds to start; one that fails shows its
+error and blocks nothing. Only stdio servers (with a `command`) are supported; entries with a
+`url` are listed as unsupported. **Settings → MCP servers** shows each server's status and
+tools, opens or reveals the config file, and reloads it (stopping every server first).
+Servers stop when the app quits.
+
+Their tools reach the model as functions named `mcp__<server>__<tool>`. A call shows the
+server, tool and arguments, and waits for **Run** like a command; **Always allow** runs that
+tool with any arguments for the rest of the chat. Tools the server marks read-only
+(`readOnlyHint`) run without asking, and in bypass mode every call runs at once. The model
+sees the text the tool returns (other content is described in a note), up to 32 KB; a call
+may take up to 5 minutes.
 
 ## Folders
 

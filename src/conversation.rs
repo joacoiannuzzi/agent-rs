@@ -48,6 +48,9 @@ pub enum ToolKind {
     Patch,
     /// Reads files (`read_files`, `list_dir`, `grep_files`); runs without asking.
     Read,
+    /// Calls a tool on an MCP server; `name` is its `mcp__<server>__<tool>`
+    /// function and `command` shows the server and tool.
+    Mcp,
 }
 
 /// One tool call the model made, and what came of it.

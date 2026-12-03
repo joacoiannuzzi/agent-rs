@@ -43,6 +43,8 @@ pub enum Section {
     Appearance,
     Chats,
     Notifications,
+    /// MCP servers and their status.
+    Mcp,
     Shortcuts,
     About,
 }
@@ -100,6 +102,7 @@ impl AgentApp {
                 settings: &self.settings,
                 models: &self.models,
                 chats_dir: self.chats.dir(),
+                mcp: self.backend.mcp(),
             };
             actions.extend(views::settings::show(ctx, &mut self.settings_ui, props));
         }

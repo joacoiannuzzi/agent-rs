@@ -3,6 +3,7 @@
 
 mod buttons;
 mod find;
+mod mcp_card;
 mod time;
 
 use eframe::egui::text::LayoutJob;
@@ -691,6 +692,7 @@ fn tool_card(
                     ToolKind::Shell => "Shell",
                     ToolKind::Patch => "Patch",
                     ToolKind::Read => "Files",
+                    ToolKind::Mcp => "MCP",
                 };
                 ui.label(RichText::new(title).small().strong().color(muted));
                 if let Some(dir) = &run.workdir {
@@ -713,6 +715,8 @@ fn tool_card(
             });
             if is_patch {
                 patch_body(ui, key, run);
+            } else if run.kind == ToolKind::Mcp {
+                mcp_card::body(ui, key, run);
             } else if is_read {
                 ui.add(
                     egui::Label::new(RichText::new(&run.command).monospace())
@@ -746,14 +750,19 @@ fn tool_card(
                             action = Some(Action::DenyTool(run.call_id.clone()));
                         }
                         // Patches are never allowed for good.
-                        if run.kind == ToolKind::Shell
-                            && ui
-                                .button("Always allow")
-                                .on_hover_text(
-                                    "Run it now, and run this exact command in this folder \
-                                     without asking for the rest of this chat.",
-                                )
-                                .clicked()
+                        let always = match run.kind {
+                            ToolKind::Shell => Some(
+                                "Run it now, and run this exact command in this folder \
+                                 without asking for the rest of this chat.",
+                            ),
+                            ToolKind::Mcp => Some(
+                                "Run it now, and run this tool, with any arguments, \
+                                 without asking for the rest of this chat.",
+                            ),
+                            ToolKind::Patch | ToolKind::Read => None,
+                        };
+                        if let Some(hover) = always
+                            && ui.button("Always allow").on_hover_text(hover).clicked()
                         {
                             action = Some(Action::AlwaysAllowTool(run.call_id.clone()));
                         }
@@ -847,10 +856,12 @@ fn state_badge(ui: &mut egui::Ui, run: &ToolRun) {
             Some(0) => ("Applied".to_owned(), SUCCESS),
             _ => ("Failed".to_owned(), error),
         },
-        ToolState::Finished if run.kind == ToolKind::Read => match run.exit_code {
-            Some(0) => ("Done".to_owned(), SUCCESS),
-            _ => ("Failed".to_owned(), error),
-        },
+        ToolState::Finished if matches!(run.kind, ToolKind::Read | ToolKind::Mcp) => {
+            match run.exit_code {
+                Some(0) => ("Done".to_owned(), SUCCESS),
+                _ => ("Failed".to_owned(), error),
+            }
+        }
         ToolState::Finished => match run.exit_code {
             Some(0) => ("Exit 0".to_owned(), SUCCESS),
             Some(code) => (format!("Exit {code}"), error),

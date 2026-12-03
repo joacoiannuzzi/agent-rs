@@ -78,6 +78,7 @@ pub fn parse_export(bytes: &[u8]) -> Result<Chat, String> {
     // an imported chat must not run commands without asking, or in a folder
     // the file names.
     chat.allowed_commands.clear();
+    chat.allowed_tools.clear();
     chat.workdir = None;
     let now = now();
     chat.id = new_id(now);
@@ -165,11 +166,13 @@ mod tests {
         let id = chats.iter().next().unwrap().id.clone();
         let chat = chats.get_mut(&id).unwrap();
         chat.allow("rm -rf /", std::path::Path::new("/"));
+        chat.allow_tool("mcp__fs__delete");
         chat.workdir = Some("/etc".into());
         let json = chats.get(&id).unwrap().export(ExportFormat::Json).unwrap();
         let id = chats.import(json.as_bytes()).unwrap();
         let imported = chats.get(&id).unwrap();
         assert!(imported.allowed_commands.is_empty());
+        assert!(imported.allowed_tools.is_empty());
         assert_eq!(imported.workdir, None);
     }
 
