@@ -44,6 +44,8 @@ pub enum Section {
     Chats,
     Skills,
     Notifications,
+    /// MCP servers and their status.
+    Mcp,
     Shortcuts,
     About,
 }
@@ -107,6 +109,7 @@ impl AgentApp {
                     workdir: self.skills.scanned.as_deref(),
                     disabled: &self.settings.disabled_skills,
                 },
+                mcp: self.backend.mcp(),
             };
             actions.extend(views::settings::show(ctx, &mut self.settings_ui, props));
         }

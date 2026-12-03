@@ -46,6 +46,9 @@ pub struct Chat {
     /// The model's latest task plan (`update_plan`), if it made one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<Plan>,
+    /// MCP tools, by function name, the user chose to always allow in this chat.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_tools: Vec<String>,
 }
 
 /// A shell command that runs without asking, as long as it is exactly the
@@ -78,6 +81,18 @@ impl Chat {
                 command: command.to_owned(),
                 dir: dir.to_owned(),
             });
+        }
+    }
+
+    /// Whether the MCP tool called `function` was always allowed.
+    pub fn allows_tool(&self, function: &str) -> bool {
+        self.allowed_tools.iter().any(|allowed| allowed == function)
+    }
+
+    /// Always allows the MCP tool called `function` from now on.
+    pub fn allow_tool(&mut self, function: &str) {
+        if !self.allows_tool(function) {
+            self.allowed_tools.push(function.to_owned());
         }
     }
 
@@ -130,6 +145,7 @@ impl Chat {
                                 format!("> Asked: {}\n>\n> Answer: {}", run.command, run.output)
                             }
                             ToolKind::Ask => format!("> Asked: {}", run.command),
+                            ToolKind::Mcp => format!("> {} `{}`", run.command, run.arguments),
                         };
                         out.push_str(&block);
                         out.push_str("\n\n");
@@ -194,6 +210,7 @@ impl Chats {
                 workdir: None,
                 allowed_commands: Vec::new(),
                 plan: None,
+                allowed_tools: Vec::new(),
             },
         );
         id
@@ -391,6 +408,19 @@ mod tests {
         assert!(!chat.allows("cargo test ", Path::new("/p")));
         assert!(!chat.allows("cargo test", Path::new("/q")));
         assert!(!chat.allows("cargo test --release", Path::new("/p")));
+    }
+
+    #[test]
+    fn allows_mcp_tools_by_name() {
+        let (mut chats, _) = Chats::load(None);
+        let id = chats.create("a");
+        let chat = chats.get_mut(&id).unwrap();
+        assert!(!chat.allows_tool("mcp__fs__write"));
+        chat.allow_tool("mcp__fs__write");
+        chat.allow_tool("mcp__fs__write");
+        assert_eq!(chat.allowed_tools, ["mcp__fs__write"]);
+        assert!(chat.allows_tool("mcp__fs__write"));
+        assert!(!chat.allows_tool("mcp__fs__delete"));
     }
 
     #[test]

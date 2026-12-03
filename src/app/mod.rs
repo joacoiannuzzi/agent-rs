@@ -6,6 +6,7 @@ mod composer_state;
 mod context;
 mod context_analysis;
 mod hint;
+mod mcp;
 mod settings_ui;
 mod skills;
 mod state;
@@ -196,6 +197,7 @@ impl AgentApp {
                 self.sign_out(Some(reason));
             }
             BackendEvent::Compacted { id, result } => self.on_compacted(id, result),
+            BackendEvent::Mcp(event) => self.on_mcp_event(event),
         }
     }
 
@@ -298,6 +300,9 @@ impl AgentApp {
             Action::ImportChat => self.import_chat(),
             Action::RevealChatsFolder => self.reveal_chats_folder(),
             Action::CloseAlert => self.close_alert(),
+            Action::ReloadMcp => self.reload_mcp(),
+            Action::OpenMcpConfig => self.open_mcp_config(),
+            Action::RevealMcpConfig => self.reveal_mcp_config(),
             Action::CompactConversation => self.compact_current(),
             Action::ToggleContextPanel => self.toggle_context_panel(),
             Action::ShowMessage(index) => self.transcript.reveal(index),

@@ -52,7 +52,7 @@ pub fn open(run: &mut ToolRun) {
             run.result = Some(plan::UPDATED.to_owned());
         }
         ToolKind::Ask => run.state = ToolState::Asking,
-        ToolKind::Shell | ToolKind::Patch | ToolKind::Read => {}
+        ToolKind::Shell | ToolKind::Patch | ToolKind::Read | ToolKind::Mcp => {}
     }
 }
 

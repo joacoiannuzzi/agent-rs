@@ -15,6 +15,7 @@ use crate::codex::{
     ApiError, ChatRequest, CodexClient, CompactRequest, HintRequest, ModelInfo, StreamEvent,
     TitleRequest,
 };
+use crate::mcp::{McpEvent, McpManager};
 use crate::tools::files::{FileCall, FileOutput};
 use crate::tools::patch::{self, PatchOutput};
 use crate::tools::shell::{ShellCall, ShellOutput};
@@ -73,6 +74,8 @@ pub enum BackendEvent {
         id: TaskId,
         result: Result<String, String>,
     },
+    /// An MCP server started, changed or stopped, or a call to one finished.
+    Mcp(McpEvent),
 }
 
 #[derive(Clone)]
@@ -109,6 +112,8 @@ pub struct Backend {
     /// Commands started for the current turn; aborting one kills its process.
     tools: Vec<JoinHandle<()>>,
     login: Option<LoginTask>,
+    /// MCP servers, started at launch.
+    mcp: McpManager,
 }
 
 impl Backend {
@@ -124,9 +129,16 @@ impl Backend {
         let auth = AuthStore::load(http.clone());
         let client = Arc::new(CodexClient::new(http, auth.clone()));
         let (tx, rx) = channel();
+        let emitter = Emitter { tx, ctx };
+        let mcp_emitter = emitter.clone();
+        let mut mcp = McpManager::new(
+            rt.handle().clone(),
+            Arc::new(move |event| mcp_emitter.send(BackendEvent::Mcp(event))),
+        );
+        mcp.reload();
         Self {
             rt,
-            emitter: Emitter { tx, ctx },
+            emitter,
             rx,
             auth,
             client,
@@ -134,6 +146,7 @@ impl Backend {
             chat: None,
             tools: Vec::new(),
             login: None,
+            mcp,
         }
     }
 
@@ -255,6 +268,28 @@ impl Backend {
         });
         self.tools.retain(|task| !task.is_finished());
         self.tools.push(handle);
+    }
+
+    /// Calls an MCP tool; `Mcp(CallFinished)` brings the result. Fails right
+    /// away if the tool is gone or the arguments are malformed.
+    pub fn run_mcp_tool(
+        &mut self,
+        call_id: String,
+        function: &str,
+        arguments: &str,
+    ) -> Result<(), String> {
+        let handle = self.mcp.call(call_id, function, arguments)?;
+        self.tools.retain(|task| !task.is_finished());
+        self.tools.push(handle);
+        Ok(())
+    }
+
+    pub fn mcp(&self) -> &McpManager {
+        &self.mcp
+    }
+
+    pub fn mcp_mut(&mut self) -> &mut McpManager {
+        &mut self.mcp
     }
 
     // ---- models ----

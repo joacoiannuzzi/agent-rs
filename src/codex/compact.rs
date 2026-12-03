@@ -96,6 +96,7 @@ fn assistant_text(parts: &[Part]) -> String {
                     ToolKind::Patch => format!("(applied a patch)\n{}", run.command.trim_end()),
                     ToolKind::Read | ToolKind::Plan => format!("({})", run.command),
                     ToolKind::Ask => format!("(asked the user: {})", run.command),
+                    ToolKind::Mcp => format!("(called {} with {})", run.command, run.arguments),
                 };
                 let result = run
                     .result

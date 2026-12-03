@@ -50,6 +50,12 @@ pub enum Action {
     RevealChatsFolder,
     /// Close the error dialog.
     CloseAlert,
+    /// Stop the MCP servers and start the ones in the config file again.
+    ReloadMcp,
+    /// Open the MCP config file, creating it if needed.
+    OpenMcpConfig,
+    /// Show the MCP config file in Finder or Explorer.
+    RevealMcpConfig,
 
     // Context
     /// Summarize the open chat so far, so the summary replaces it in the model's context.

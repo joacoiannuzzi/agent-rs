@@ -104,11 +104,12 @@ impl AgentApp {
         }
     }
 
-    /// Forgets the commands always allowed in the open chat.
+    /// Forgets the commands and MCP tools always allowed in the open chat.
     pub(super) fn clear_allowed_commands(&mut self) {
         if let Some(id) = self.open_chat_id().map(str::to_owned) {
             if let Some(chat) = self.chats.get_mut(&id) {
                 chat.allowed_commands.clear();
+                chat.allowed_tools.clear();
             }
             self.persist(&id);
         }

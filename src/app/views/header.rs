@@ -85,7 +85,9 @@ pub fn show(ui: &mut egui::Ui, props: HeaderProps<'_>) -> Option<Action> {
                 ui.add_space(4.0);
             }
             theme_picker(ui, props.theme, &mut action);
-            let allowed = props.chat.map_or(0, |chat| chat.allowed_commands.len());
+            let allowed = props.chat.map_or(0, |chat| {
+                chat.allowed_commands.len() + chat.allowed_tools.len()
+            });
             folder_picker(ui, &props.workspace, allowed, &mut action);
         });
     });
@@ -153,7 +155,9 @@ fn folder_picker(
                     n => format!("Forget {n} always-allowed commands"),
                 };
                 if theme::menu_item(ui, None, &label, false)
-                    .on_hover_text("Ask again before running commands allowed in this chat.")
+                    .on_hover_text(
+                        "Ask again before running commands and MCP tools allowed in this chat.",
+                    )
                     .clicked()
                 {
                     *action = Some(Action::ClearAllowedCommands);
