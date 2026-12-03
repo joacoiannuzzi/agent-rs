@@ -12,6 +12,8 @@ pub struct Settings {
     pub model: String,
     pub effort: Option<String>,
     pub sidebar_open: bool,
+    /// The conversation info panel on the right is shown.
+    pub inspector_open: bool,
     /// Light or dark; `None` follows the system.
     pub theme: Option<eframe::egui::Theme>,
     /// Text size, as an egui zoom factor (1.0 is 100%).
@@ -36,6 +38,7 @@ impl Default for Settings {
             model: String::new(),
             effort: None,
             sidebar_open: true,
+            inspector_open: false,
             theme: None,
             zoom: 1.0,
             notifications: true,

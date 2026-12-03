@@ -235,6 +235,8 @@ pub fn divider(ui: &Ui, y: f32) {
 #[derive(Clone, Copy)]
 pub enum Icon {
     Sidebar,
+    /// A panel on the right, for the conversation info panel.
+    Inspector,
     Plus,
     ChevronDown,
     Sun,
@@ -275,6 +277,12 @@ pub fn paint_icon(ui: &Ui, icon: Icon, c: Pos2, size: f32, color: Color32) {
             let r = Rect::from_center_size(c, vec2(size, size * 0.82));
             painter.rect_stroke(r, CornerRadius::same(3), stroke, egui::StrokeKind::Inside);
             let x = r.left() + r.width() * 0.36;
+            painter.vline(x, r.y_range().shrink(1.0), stroke);
+        }
+        Icon::Inspector => {
+            let r = Rect::from_center_size(c, vec2(size, size * 0.82));
+            painter.rect_stroke(r, CornerRadius::same(3), stroke, egui::StrokeKind::Inside);
+            let x = r.right() - r.width() * 0.36;
             painter.vline(x, r.y_range().shrink(1.0), stroke);
         }
         Icon::Plus => {

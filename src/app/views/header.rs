@@ -21,6 +21,7 @@ pub struct HeaderProps<'a> {
     /// The open chat; `None` for a new chat.
     pub chat: Option<&'a Chat>,
     pub sidebar_open: bool,
+    pub inspector_open: bool,
     /// The chosen theme; `None` follows the system.
     pub theme: Option<Theme>,
     pub workspace: WorkspaceProps<'a>,
@@ -85,6 +86,17 @@ pub fn show(ui: &mut egui::Ui, props: HeaderProps<'_>) -> Option<Action> {
                     .align(egui::RectAlign::BOTTOM_END)
                     .show(|ui| account_menu(ui, props.account, &mut action));
                 ui.add_space(4.0);
+            }
+            let hover = if props.inspector_open {
+                "Hide conversation info"
+            } else {
+                "Show conversation info"
+            };
+            if theme::icon_button(ui, Icon::Inspector, 28.0)
+                .on_hover_text(hover)
+                .clicked()
+            {
+                action = Some(Action::ToggleInspector);
             }
             theme_picker(ui, props.theme, &mut action);
             mcp_sign_in(ui, &props.mcp_sign_in, &mut action);
@@ -170,7 +182,7 @@ fn folder_picker(
 }
 
 /// The last part of `dir`, or all of it for a root.
-fn folder_name(dir: &Path) -> String {
+pub(super) fn folder_name(dir: &Path) -> String {
     dir.file_name().map_or_else(
         || dir.display().to_string(),
         |name| name.to_string_lossy().into_owned(),

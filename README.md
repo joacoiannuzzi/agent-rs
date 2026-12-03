@@ -116,6 +116,8 @@ src/
     hint.rs          next-message hint in the empty composer
     context_analysis.rs  what fills the context window: estimates per category and item
     workspace.rs     each chat's folder, approval shortcuts
+    inspector.rs     gathers what the conversation info panel shows
+    git_info.rs      git branch, changes and last commit of the chat's folder, off the UI thread
     composer_state.rs  prompt history, attachments, Esc to stop
     transcript.rs    edit, regenerate and branch
     ui_tools.rs      pinned plan, answering questions, 1–4 shortcuts
@@ -128,7 +130,9 @@ src/
                      context meter and panel, settings (+ skills_settings,
                      mcp_settings, mcp_dialog),
                      plan (pinned list and transcript note), question card,
-                     tasks (background task list above the composer)
+                     tasks (background task list above the composer),
+                     inspector/ (conversation info panel: overview, context,
+                     activity, environment)
 ```
 
 ## Shell tool
@@ -346,6 +350,16 @@ message** in Settings → Chats.
 and where chats are saved. With notifications on, a reply that finishes or a command that
 needs approval while the window is in the background shows a system notification and asks
 for attention in the Dock or taskbar.
+
+## Conversation info
+
+The panel button at the right of the header shows the **Conversation info** panel beside
+the chat: the conversation (times, messages, model, effort, approval mode), token usage,
+tool calls and the files patches changed (click one to scroll to it), how full the context
+window is (with **Compact** and **Details…**), background tasks (output, reports, **Stop**),
+the plan and recent tool calls, and where the chat works: the folder with its git branch,
+changes and last commit, the system, MCP servers, skills and always-allowed commands. Each
+section folds; the panel's width and whether it is shown are remembered.
 
 ## Context
 

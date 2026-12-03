@@ -5,7 +5,7 @@ mod auto_note;
 mod buttons;
 mod find;
 mod mcp_card;
-mod time;
+pub(super) mod time;
 
 use eframe::egui::text::LayoutJob;
 use eframe::egui::{
@@ -904,7 +904,7 @@ fn tool_card(
 /// A shell call asking to run in the background.
 /// Whether a shell command or sub-agent was started in the background, to
 /// keep going after its call returned.
-fn runs_in_background(run: &ToolRun) -> bool {
+pub(super) fn runs_in_background(run: &ToolRun) -> bool {
     match run.kind {
         ToolKind::Shell => {
             run.task.is_some()

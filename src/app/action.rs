@@ -18,6 +18,8 @@ pub enum Action {
     /// Focus the chat search, opening the sidebar if needed.
     FocusSearch,
     ToggleSidebar,
+    /// Shows or hides the conversation info panel on the right.
+    ToggleInspector,
     Send(String),
     Stop,
     ApproveTool(String),

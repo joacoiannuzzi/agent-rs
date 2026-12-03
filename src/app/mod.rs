@@ -5,7 +5,9 @@ mod agent;
 mod composer_state;
 mod context;
 mod context_analysis;
+mod git_info;
 mod hint;
+mod inspector;
 mod mcp;
 mod mcp_form;
 mod settings_ui;
@@ -89,6 +91,8 @@ pub struct AgentApp {
     hint: hint::HintState,
     /// Skills found for the open chat's folder.
     skills: skills::SkillsState,
+    /// Git details of the open chat's folder, refreshed in the background.
+    git: git_info::GitWatcher,
 }
 
 impl AgentApp {
@@ -135,6 +139,7 @@ impl AgentApp {
             transcript: Default::default(),
             hint: Default::default(),
             skills: skills::SkillsState::new(cc.egui_ctx.clone()),
+            git: git_info::GitWatcher::new(cc.egui_ctx.clone()),
         }
     }
 
@@ -299,6 +304,9 @@ impl AgentApp {
                 }
             }
             Action::ToggleSidebar => self.settings.sidebar_open = !self.settings.sidebar_open,
+            Action::ToggleInspector => {
+                self.settings.inspector_open = !self.settings.inspector_open;
+            }
             Action::Send(text) => self.send(text),
             Action::Stop => self.stop_turn(),
             Action::ApproveTool(call_id) => self.approve_tool(&call_id),
@@ -465,6 +473,7 @@ impl AgentApp {
                     account,
                     chat,
                     sidebar_open: self.settings.sidebar_open,
+                    inspector_open: self.settings.inspector_open,
                     theme: self.settings.theme,
                     workspace: views::header::WorkspaceProps {
                         workdir: &workdir,
@@ -474,6 +483,19 @@ impl AgentApp {
                 };
                 actions.extend(views::header::show(ui, props));
             });
+
+        if self.settings.inspector_open {
+            egui::Panel::right("inspector")
+                .resizable(true)
+                .default_size(300.0)
+                .size_range(240.0..=480.0)
+                .frame(
+                    egui::Frame::new()
+                        .fill(palette.sidebar)
+                        .inner_margin(Margin::symmetric(10, 8)),
+                )
+                .show(ui, |ui| actions.extend(self.inspector(ui)));
+        }
 
         self.share_context_meter(ui.ctx());
         self.dismiss_hint_if_typed();

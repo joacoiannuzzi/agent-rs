@@ -91,11 +91,16 @@ impl ContextMeter {
     }
 
     fn color(&self, visuals: &egui::Visuals) -> egui::Color32 {
-        match self.fraction().map(level) {
-            Some(Level::Critical) => visuals.error_fg_color,
-            Some(Level::Warn) => visuals.warn_fg_color,
-            _ => theme::palette(visuals).strong,
-        }
+        level_color(visuals, self.fraction().map_or(Level::Normal, level))
+    }
+}
+
+/// The meter's color at `level`.
+pub fn level_color(visuals: &egui::Visuals, level: Level) -> egui::Color32 {
+    match level {
+        Level::Critical => visuals.error_fg_color,
+        Level::Warn => visuals.warn_fg_color,
+        Level::Normal => theme::palette(visuals).strong,
     }
 }
 

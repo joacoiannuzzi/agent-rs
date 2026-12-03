@@ -247,6 +247,6 @@ fn details(ui: &mut egui::Ui, task: &Task) {
     ui.add_space(4.0);
 }
 
-fn first_line(text: &str) -> &str {
+pub(super) fn first_line(text: &str) -> &str {
     text.lines().next().unwrap_or_default()
 }
