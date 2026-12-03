@@ -1,10 +1,12 @@
 //! Runs network work on a tokio runtime and reports back to the UI thread
 //! through a channel, waking egui on every event.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::Duration;
 
 use eframe::egui;
 use tokio::task::JoinHandle;
@@ -17,6 +19,7 @@ use crate::codex::{
 };
 use crate::mcp::{McpEvent, McpManager};
 use crate::permissions::{Decision, classifier};
+use crate::tasks::agent::{self as subagent, AgentJob, Update};
 use crate::tools::files::{FileCall, FileOutput};
 use crate::tools::patch::{self, PatchOutput};
 use crate::tools::shell::{ShellCall, ShellOutput};
@@ -83,6 +86,32 @@ pub enum BackendEvent {
     },
     /// An MCP server started, changed or stopped, or a call to one finished.
     Mcp(McpEvent),
+    /// More output from a background command, or a line of a sub-agent's log.
+    TaskOutput {
+        task_id: String,
+        chunk: String,
+    },
+    /// What a sub-agent is doing now.
+    TaskActivity {
+        task_id: String,
+        activity: String,
+    },
+    /// A background command or sub-agent ended by itself.
+    TaskFinished {
+        task_id: String,
+        outcome: TaskOutcome,
+    },
+    /// A `task_output` call waited as long as it asked to.
+    TaskWaitElapsed {
+        call_id: String,
+    },
+}
+
+/// How a background task ended.
+pub enum TaskOutcome {
+    Shell(ShellOutput),
+    /// A sub-agent's report, or why it failed.
+    Agent(Result<String, String>),
 }
 
 #[derive(Clone)]
@@ -122,6 +151,9 @@ pub struct Backend {
     login: Option<LoginTask>,
     /// MCP servers, started at launch.
     mcp: McpManager,
+    /// Background commands and sub-agents, by task id. They outlive turns;
+    /// aborting one kills its processes.
+    background: HashMap<String, JoinHandle<()>>,
 }
 
 impl Backend {
@@ -156,6 +188,7 @@ impl Backend {
             tools: Vec::new(),
             login: None,
             mcp,
+            background: HashMap::new(),
         }
     }
 
@@ -291,6 +324,86 @@ impl Backend {
         self.tools.retain(|task| !task.is_finished());
         self.tools.push(handle);
         Ok(())
+    }
+
+    // ---- background tasks ----
+
+    /// Starts a command that keeps running after the call returns, until it
+    /// ends or `stop_task` kills it (and what it started).
+    pub fn start_background_shell(&mut self, task_id: String, call: ShellCall, dir: PathBuf) {
+        let emit = self.emitter.clone();
+        let id = task_id.clone();
+        let handle = self.rt.spawn(async move {
+            let output = call
+                .run_in_background(&dir, |chunk| {
+                    emit.send(BackendEvent::TaskOutput {
+                        task_id: id.clone(),
+                        chunk: chunk.to_owned(),
+                    })
+                })
+                .await;
+            emit.send(BackendEvent::TaskFinished {
+                task_id: id,
+                outcome: TaskOutcome::Shell(output),
+            });
+        });
+        self.add_background(task_id, handle);
+    }
+
+    /// Starts a sub-agent; `TaskFinished` brings its report.
+    pub fn start_agent(&mut self, task_id: String, job: AgentJob) {
+        let client = self.client.clone();
+        let emit = self.emitter.clone();
+        let id = task_id.clone();
+        let handle = self.rt.spawn(async move {
+            let updates = emit.clone();
+            let update_id = id.clone();
+            let result = subagent::run(&client, job, move |update| match update {
+                Update::Activity(activity) => updates.send(BackendEvent::TaskActivity {
+                    task_id: update_id.clone(),
+                    activity,
+                }),
+                Update::Log(line) => updates.send(BackendEvent::TaskOutput {
+                    task_id: update_id.clone(),
+                    chunk: format!("{}\n", line.trim_end()),
+                }),
+            })
+            .await;
+            emit.send(BackendEvent::TaskFinished {
+                task_id: id,
+                outcome: TaskOutcome::Agent(result),
+            });
+        });
+        self.add_background(task_id, handle);
+    }
+
+    fn add_background(&mut self, task_id: String, handle: JoinHandle<()>) {
+        self.background.retain(|_, task| !task.is_finished());
+        self.background.insert(task_id, handle);
+    }
+
+    /// Stops a background task, killing its processes. No `TaskFinished`
+    /// follows. Returns whether it was still running.
+    pub fn stop_task(&mut self, task_id: &str) -> bool {
+        match self.background.remove(task_id) {
+            Some(task) => {
+                let running = !task.is_finished();
+                task.abort();
+                running
+            }
+            None => false,
+        }
+    }
+
+    /// Sends `TaskWaitElapsed` after `after`, unless the turn is stopped first.
+    pub fn wake_after(&mut self, call_id: String, after: Duration) {
+        let emit = self.emitter.clone();
+        let handle = self.rt.spawn(async move {
+            tokio::time::sleep(after).await;
+            emit.send(BackendEvent::TaskWaitElapsed { call_id });
+        });
+        self.tools.retain(|task| !task.is_finished());
+        self.tools.push(handle);
     }
 
     pub fn mcp(&self) -> &McpManager {
@@ -444,6 +557,10 @@ impl Backend {
 impl Drop for Backend {
     /// Ends remote MCP sessions (briefly) before the runtime goes away.
     fn drop(&mut self) {
+        // Dropping their futures kills background commands' process groups.
+        for (_, task) in self.background.drain() {
+            task.abort();
+        }
         let ends = self.mcp.shutdown();
         if !ends.is_empty() {
             self.rt.block_on(async {

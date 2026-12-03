@@ -97,6 +97,8 @@ fn assistant_text(parts: &[Part]) -> String {
                     ToolKind::Read | ToolKind::Plan => format!("({})", run.command),
                     ToolKind::Ask => format!("(asked the user: {})", run.command),
                     ToolKind::Mcp => format!("(called {} with {})", run.command, run.arguments),
+                    ToolKind::Agent => format!("(asked a sub-agent: {})", run.command),
+                    ToolKind::Task => format!("({})", run.command),
                 };
                 let result = run
                     .result
@@ -165,6 +167,7 @@ mod tests {
             result: Some("x".repeat(5000)),
             auto_approved: false,
             auto_check: Default::default(),
+            task: None,
         }));
         reply.push_text("Done.");
         c.finish_reply(Status::Done);

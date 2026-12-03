@@ -13,7 +13,7 @@ mod usage;
 pub use client::{ApiError, ChatRequest, CodexClient, SideRequest};
 pub use compact::{CompactRequest, transcript};
 pub use hint::{HintRequest, hint_transcript};
-pub use input::{conversation_input, message_input};
+pub use input::{conversation_input, message_input, message_item, replay_item};
 pub use models::ModelInfo;
 pub use sse::{SseDecoder, SseEvent, StreamEvent};
 pub use title::TitleRequest;

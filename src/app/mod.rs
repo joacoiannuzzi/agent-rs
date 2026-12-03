@@ -19,7 +19,9 @@ mod views;
 mod window_buttons;
 mod workspace;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::{Arc, RwLock};
 
 use eframe::egui::{self, Key, KeyboardShortcut, Margin, Modifiers};
 use egui_commonmark::CommonMarkCache;
@@ -56,6 +58,15 @@ pub struct AgentApp {
     new_chat_workdir: Option<PathBuf>,
     /// How commands and patches get approved. Not saved: every launch starts by asking.
     permission_mode: PermissionMode,
+    /// The same, shared with running sub-agents.
+    shared_mode: crate::tasks::agent::SharedMode,
+    /// Background commands and sub-agents started since launch.
+    tasks: crate::tasks::Tasks,
+    /// `task_output` calls waiting for a task to end.
+    task_waits: Vec<agent::TaskWait>,
+    /// Turns each chat started by itself for task news since the user last
+    /// sent a message there.
+    wakes: HashMap<ChatId, u32>,
     /// The dialog confirming bypass mode is open.
     confirm_bypass: bool,
     /// The open rename or delete dialog, if any.
@@ -102,6 +113,10 @@ impl AgentApp {
             streaming: None,
             rounds: 0,
             permission_mode: PermissionMode::Ask,
+            shared_mode: Arc::new(RwLock::new(PermissionMode::Ask)),
+            tasks: Default::default(),
+            task_waits: Vec::new(),
+            wakes: HashMap::new(),
             confirm_bypass: false,
             chat_dialog: None,
             preview: None,
@@ -199,6 +214,14 @@ impl AgentApp {
                 self.sign_out(Some(reason));
             }
             BackendEvent::Compacted { id, result } => self.on_compacted(id, result),
+            BackendEvent::TaskOutput { task_id, chunk } => self.on_task_output(&task_id, &chunk),
+            BackendEvent::TaskActivity { task_id, activity } => {
+                self.on_task_activity(&task_id, activity)
+            }
+            BackendEvent::TaskFinished { task_id, outcome } => {
+                self.on_task_finished(&task_id, outcome)
+            }
+            BackendEvent::TaskWaitElapsed { call_id } => self.on_task_wait_elapsed(&call_id),
             BackendEvent::Mcp(event) => self.on_mcp_event(event),
             BackendEvent::Reviewed {
                 id,
@@ -267,6 +290,7 @@ impl AgentApp {
                 if self.streaming.as_deref() == Some(id.as_str()) {
                     self.stop_turn();
                 }
+                self.stop_chat_tasks(&id);
                 if self.current.as_deref() == Some(id.as_str()) {
                     self.current = None;
                 }
@@ -340,6 +364,8 @@ impl AgentApp {
             Action::BranchFrom(index) => self.branch_from(index),
             Action::AnswerQuestion { call_id, answer } => self.answer_question(&call_id, &answer),
             Action::DismissPlan(id) => self.dismiss_plan(&id),
+            Action::StopTask(id) => self.stop_task_by_user(&id),
+            Action::DismissTask(id) => self.tasks.dismiss(&id),
             Action::RefreshSkills => self.refresh_skills(),
             Action::SetSkillEnabled(name, on) => self.set_skill_enabled(name, on),
         }
@@ -460,6 +486,12 @@ impl AgentApp {
             }))
             .show_separator_line(false)
             .show(ui, |ui| {
+                if let Some(chat_id) = self.current.as_deref() {
+                    let tasks: Vec<&crate::tasks::Task> = self.tasks.visible(chat_id).collect();
+                    if !tasks.is_empty() {
+                        actions.extend(views::tasks::panel(ui, chat_id, &tasks));
+                    }
+                }
                 if let Some(pinned) = self.pinned_plan() {
                     actions.extend(views::plan::pinned(ui, &pinned));
                 }

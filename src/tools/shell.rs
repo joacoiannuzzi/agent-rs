@@ -26,8 +26,9 @@ const LIVE_OMITTED: &str = "[… earlier output omitted …]\n";
 /// Bytes read from the command per chunk.
 const READ_CHUNK: usize = 8 * 1024;
 
-pub fn spec() -> Value {
-    json!({
+/// The tool definition; `background` offers `run_in_background`.
+pub fn spec(background: bool) -> Value {
+    let mut spec = json!({
         "type": "function",
         "name": NAME,
         "description": "Runs a shell command on the user's computer and returns its output. \
@@ -53,7 +54,16 @@ pub fn spec() -> Value {
             "required": ["cmd"],
             "additionalProperties": false,
         },
-    })
+    });
+    if background {
+        spec["parameters"]["properties"]["run_in_background"] = json!({
+            "type": "boolean",
+            "description": "Start the command and return at once with a task id, leaving it \
+        running with no time limit (for servers, watchers and long builds). Read its output with \
+        task_output and stop it with stop_task. Defaults to false.",
+        });
+    }
+    spec
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -63,6 +73,9 @@ pub struct ShellCall {
     pub workdir: Option<String>,
     #[serde(default)]
     pub timeout_ms: Option<f64>,
+    /// Keep it running as a background task instead of waiting for it.
+    #[serde(default)]
+    pub run_in_background: bool,
 }
 
 impl ShellCall {
@@ -92,6 +105,30 @@ impl ShellCall {
 
     /// Runs the command, calling `on_output` with its output as it arrives.
     pub async fn run(&self, default_dir: &Path, on_output: impl FnMut(&str) + Send) -> ShellOutput {
+        self.execute(default_dir, Some(self.timeout()), true, on_output)
+            .await
+    }
+
+    /// Runs the command with no time limit until it ends or the future is
+    /// dropped, which kills it and every process it started. Its output only
+    /// goes to `on_output`: a long-running command could print without end.
+    pub async fn run_in_background(
+        &self,
+        default_dir: &Path,
+        on_output: impl FnMut(&str) + Send,
+    ) -> ShellOutput {
+        self.execute(default_dir, None, false, on_output).await
+    }
+
+    /// Runs the command, stopping it after `timeout` if given; `keep` collects
+    /// its output into the result.
+    async fn execute(
+        &self,
+        default_dir: &Path,
+        timeout: Option<Duration>,
+        keep: bool,
+        on_output: impl FnMut(&str) + Send,
+    ) -> ShellOutput {
         let started = Instant::now();
         let dir = self.resolve_workdir(default_dir);
         let mut command = shell_command(&self.cmd);
@@ -102,6 +139,12 @@ impl ShellCall {
             .stderr(Stdio::piped())
             // Stopping the chat drops this future, which must stop the command too.
             .kill_on_drop(true);
+        // A background command gets its own process group, so stopping it
+        // also stops the servers and watchers it started.
+        #[cfg(unix)]
+        if timeout.is_none() {
+            command.process_group(0);
+        }
 
         let mut child = match command.spawn() {
             Ok(child) => child,
@@ -112,28 +155,37 @@ impl ShellCall {
                 );
             }
         };
+        let mut group = ProcessGroup::new(timeout.is_none().then(|| child.id()).flatten());
         let sink = Mutex::new(OutputSink {
             text: String::new(),
+            keep,
             on_output,
         });
         let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
-        let finished = tokio::time::timeout(self.timeout(), async {
+        let work = async {
             futures_util::future::join(pump(stdout, &sink), pump(stderr, &sink)).await;
             child.wait().await
-        })
-        .await;
+        };
+        let finished = match timeout {
+            Some(timeout) => tokio::time::timeout(timeout, work).await,
+            None => Ok(work.await),
+        };
         let output = sink
             .into_inner()
             .unwrap_or_else(PoisonError::into_inner)
             .text;
         match finished {
-            Ok(Ok(status)) => ShellOutput {
-                exit_code: status.code(),
-                output,
-                timed_out: false,
-                wall_time: started.elapsed(),
-                error: None,
-            },
+            Ok(Ok(status)) => {
+                // It ended by itself: whatever it left running stays.
+                group.disarm();
+                ShellOutput {
+                    exit_code: status.code(),
+                    output,
+                    timed_out: false,
+                    wall_time: started.elapsed(),
+                    error: None,
+                }
+            }
             Ok(Err(e)) => ShellOutput::failed(format!("The command failed to run: {e}"), started),
             Err(_) => {
                 let _ = child.start_kill();
@@ -149,16 +201,46 @@ impl ShellCall {
     }
 }
 
+/// Kills a background command's process group when dropped, unless disarmed.
+struct ProcessGroup(Option<u32>);
+
+impl ProcessGroup {
+    fn new(leader: Option<u32>) -> Self {
+        Self(leader)
+    }
+
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for ProcessGroup {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        if let Some(pid) = self.0.and_then(|pid| i32::try_from(pid).ok()) {
+            // SAFETY: `kill` only sends a signal; a negative pid names the
+            // group the command leads, which holds nothing else.
+            unsafe {
+                libc::kill(-pid, libc::SIGKILL);
+            }
+        }
+    }
+}
+
 /// Collects a command's output and passes each new piece on.
 struct OutputSink<F> {
     text: String,
+    /// Collect the output into `text`, besides passing it on.
+    keep: bool,
     on_output: F,
 }
 
 impl<F: FnMut(&str)> OutputSink<F> {
     fn push(&mut self, chunk: &str) {
         if !chunk.is_empty() {
-            self.text.push_str(chunk);
+            if self.keep {
+                self.text.push_str(chunk);
+            }
             (self.on_output)(chunk);
         }
     }
@@ -441,6 +523,51 @@ mod tests {
         let result = call.run(&std::env::temp_dir(), |_| {}).await;
         assert!(result.timed_out);
         assert!(result.wall_time < Duration::from_secs(4));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn background_commands_report_how_they_end() {
+        let call = ShellCall::parse(
+            r#"{"cmd":"echo hi; exit 4","run_in_background":true,"timeout_ms":1}"#,
+        )
+        .unwrap();
+        assert!(call.run_in_background);
+        let streamed = std::sync::Mutex::new(String::new());
+        let result = call
+            .run_in_background(&std::env::temp_dir(), |chunk| {
+                streamed.lock().unwrap().push_str(chunk)
+            })
+            .await;
+        // No time limit applies, and the output only streams.
+        assert_eq!((result.exit_code, result.timed_out), (Some(4), false));
+        assert_eq!(result.output, "");
+        assert_eq!(streamed.into_inner().unwrap(), "hi\n");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stopping_a_background_command_kills_what_it_started() {
+        let call = ShellCall::parse(r#"{"cmd":"sleep 30 & echo $!; wait"}"#).unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let task = tokio::spawn(async move {
+            call.run_in_background(&std::env::temp_dir(), move |chunk| {
+                let _ = tx.send(chunk.to_owned());
+            })
+            .await
+        });
+        let pid: i32 = rx.recv().await.unwrap().trim().parse().unwrap();
+        let alive = || unsafe { libc::kill(pid, 0) } == 0;
+        assert!(alive());
+        task.abort();
+        let _ = task.await;
+        for _ in 0..50 {
+            if !alive() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+        panic!("the command's child {pid} outlived it");
     }
 
     #[test]

@@ -4,6 +4,9 @@
 //! when a round calls no tools.
 
 mod auto;
+mod tasks;
+
+pub(super) use tasks::TaskWait;
 
 use std::path::{Path, PathBuf};
 
@@ -22,6 +25,7 @@ use crate::tools;
 use crate::tools::files::{self, FileCall, FileOutput};
 use crate::tools::patch::{self, PatchOutput};
 use crate::tools::shell::{self, ShellCall, ShellOutput};
+use crate::tools::tasks as task_tools;
 use crate::tools::ui;
 
 /// Model rounds allowed in one turn before it is cut short.
@@ -59,6 +63,7 @@ impl AgentApp {
                 _ => &text,
             }),
         };
+        self.add_task_news(&id);
         let Some(chat) = self.chats.get_mut(&id) else {
             return;
         };
@@ -142,8 +147,12 @@ impl AgentApp {
                 }
                 // Whether a call runs now or waits for the user.
                 match pending {
-                    // Reading never needs approval, nor do MCP tools that say they only read.
-                    Some((call_id, ToolKind::Read)) => self.run_tool(&call_id, false),
+                    // Reading never needs approval, nor do MCP tools that say they
+                    // only read. Sub-agents get their own calls checked, and
+                    // reading or stopping tasks changes nothing the model didn't start.
+                    Some((call_id, ToolKind::Read | ToolKind::Agent | ToolKind::Task)) => {
+                        self.run_tool(&call_id, false)
+                    }
                     Some((call_id, ToolKind::Mcp)) if mcp_read_only => {
                         self.run_tool(&call_id, false)
                     }
@@ -255,6 +264,10 @@ impl AgentApp {
     /// when switching to Bypass, and get checked when switching to Auto.
     pub(super) fn set_permission_mode(&mut self, mode: PermissionMode) {
         self.permission_mode = mode;
+        *self
+            .shared_mode
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = mode;
         match mode {
             PermissionMode::Ask => return,
             PermissionMode::Auto => return self.review_waiting_tools(),
@@ -293,6 +306,9 @@ impl AgentApp {
         match run.kind {
             // Pending calls were checked when they arrived, so parsing succeeds.
             ToolKind::Shell => match ShellCall::parse(&run.arguments) {
+                Ok(call) if call.run_in_background => {
+                    self.start_background_shell(call_id, call, &workdir)
+                }
                 Ok(call) => self.backend.run_shell(call_id.to_owned(), call, workdir),
                 Err(error) => self.on_tool_finished(call_id, ShellOutput::error(error)),
             },
@@ -311,6 +327,8 @@ impl AgentApp {
             },
             // Interface tools never wait for approval: `ui::open` set them up.
             ToolKind::Plan | ToolKind::Ask => {}
+            ToolKind::Agent => self.spawn_agent(call_id, &run.arguments, &workdir),
+            ToolKind::Task => self.run_task_tool(call_id, &run.name, &run.arguments),
             ToolKind::Mcp => {
                 let started =
                     self.backend
@@ -419,6 +437,8 @@ impl AgentApp {
             self.finish_stream(Status::Done);
             self.request_title(&id);
             self.request_hint(&id);
+            // Tasks that ended meanwhile get their turn now.
+            self.deliver_task_news();
             return;
         }
         self.rounds += 1;
@@ -461,7 +481,7 @@ impl AgentApp {
             input: conversation_input(conversation),
             tools,
             parallel_tool_calls: model.parallel_tool_calls,
-            environment: self.environment(&self.workdir_for(chat_id)),
+            environment: self.environment(&self.workdir_for(chat_id), chat_id),
         })
     }
 
@@ -495,6 +515,7 @@ impl AgentApp {
         let Some(id) = self.streaming.take() else {
             return;
         };
+        self.end_turn_tasks(&id);
         if let Some(chat) = self.chats.get_mut(&id) {
             chat.conversation.finish_reply(status);
             self.persist(&id);
@@ -513,18 +534,23 @@ impl AgentApp {
     }
 
     /// Facts about this machine for the system prompt; `workdir` is the chat's folder.
-    fn environment(&self, workdir: &Path) -> String {
+    fn environment(&self, workdir: &Path, chat_id: Option<&str>) -> String {
         let approval = self.permission_mode.environment_note();
         let mut text = format!(
             "Environment:\n- Operating system: {}\n- Shell: {}\n- Default working directory: {} \
 (the folder the user chose for this chat; commands and relative paths start here)\n\
 - Command approval: {approval}.\n- `read_files`, `list_dir` and `grep_files` only read and never need \
-approval; prefer them over shell commands for looking at files.\n{}",
+approval; prefer them over shell commands for looking at files.\n{}\n{}",
             std::env::consts::OS,
             shell::shell_name(),
             workdir.display(),
             ui::GUIDANCE,
+            task_tools::GUIDANCE,
         );
+        if let Some(note) = chat_id.and_then(|id| self.tasks.environment_note(id)) {
+            text.push('\n');
+            text.push_str(&note);
+        }
         if let Some(note) = self.backend.mcp().environment_note() {
             text.push('\n');
             text.push_str(&note);
@@ -572,6 +598,7 @@ fn tool_run_from(item: &Value) -> Option<ToolRun> {
         result: None,
         auto_approved: false,
         auto_check: Default::default(),
+        task: None,
         name,
         arguments,
     };
@@ -626,17 +653,22 @@ fn prepare(
             let (kind, line) = ui::prepare(name, arguments)?;
             Ok((kind, line, None))
         }
+        (name, false) if task_tools::NAMES.contains(&name) => {
+            let (kind, line) = task_tools::prepare(name, arguments)?;
+            Ok((kind, line, None))
+        }
         // Whether the tool exists is checked against the connected servers later.
         (name, false) if name.starts_with(mcp::PREFIX) => {
             mcp::parse_arguments(arguments)?;
             Ok((ToolKind::Mcp, name.to_owned(), None))
         }
         _ => Err(format!(
-            "Unknown tool `{name}`. The available tools are `{}`, `{}`, `{}`, `{}`.",
+            "Unknown tool `{name}`. The available tools are `{}`, `{}`, `{}`, `{}`, `{}`.",
             shell::NAME,
             patch::NAME,
             files::NAMES.join("`, `"),
-            ui::NAMES.join("`, `")
+            ui::NAMES.join("`, `"),
+            task_tools::NAMES.join("`, `")
         )),
     }
 }

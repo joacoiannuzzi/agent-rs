@@ -10,6 +10,7 @@ use super::action::Action;
 use super::views;
 use crate::chats::{ChatId, ExportFormat, read_export};
 use crate::conversation::{Status, ToolState};
+use crate::tasks::{TaskKind, TaskStatus};
 
 pub const MIN_ZOOM: f32 = 0.8;
 pub const MAX_ZOOM: f32 = 1.5;
@@ -62,6 +63,8 @@ pub struct Alert {
 pub struct Attention {
     streaming: Option<ChatId>,
     pending: usize,
+    /// Background tasks that ended so far.
+    tasks_ended: u64,
 }
 
 /// A zoom factor within the allowed range, rounded to whole percents.
@@ -221,7 +224,11 @@ impl AgentApp {
                     })
                     .count()
             });
-        Attention { streaming, pending }
+        Attention {
+            streaming,
+            pending,
+            tasks_ended: self.tasks.ended_count(),
+        }
     }
 
     /// While the window is in the background, notifies about a turn that
@@ -238,6 +245,11 @@ impl AgentApp {
             }
             _ => None,
         };
+        let notice = notice.or_else(|| {
+            (after.tasks_ended > before.tasks_ended)
+                .then(|| self.task_ended_notice())
+                .flatten()
+        });
         if let Some((summary, body)) = notice {
             send_notification(summary, body);
             ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
@@ -262,6 +274,24 @@ impl AgentApp {
         } else {
             format!("{}: {}", chat.title, text.trim())
         };
+        Some((summary.into(), shorten(&body)))
+    }
+
+    fn task_ended_notice(&self) -> Option<(String, String)> {
+        let task = self.tasks.last_ended()?;
+        // The user stopped it themselves.
+        if matches!(task.status, TaskStatus::Stopped { by_model: false }) {
+            return None;
+        }
+        let title = self
+            .chats
+            .get(&task.chat_id)
+            .map_or("", |chat| chat.title.as_str());
+        let summary = match task.kind {
+            TaskKind::Shell => "Background command ended",
+            TaskKind::Agent => "Sub-agent finished",
+        };
+        let body = format!("{title}: {} {}", task.id, task.status_text());
         Some((summary.into(), shorten(&body)))
     }
 

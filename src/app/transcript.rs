@@ -25,12 +25,37 @@ impl AgentApp {
         let Some(prompt) = conversation.prompt_for(index) else {
             return;
         };
+        if messages[prompt].notice {
+            return self.reanswer_notice(index);
+        }
         // A skill attached with `/name` is attached again.
         let text = crate::skills::prompt::command_text(
             &messages[prompt].text(),
             &messages[prompt].attachments,
         );
         self.resend_from(prompt, text);
+    }
+
+    /// Drops reply `index` to background task news and has the model answer
+    /// the news again; the news itself is the app's, so it isn't resent.
+    fn reanswer_notice(&mut self, index: usize) {
+        let Some(id) = self.current.clone() else {
+            return;
+        };
+        if self.current_model().is_none() || self.is_current_streaming() {
+            return;
+        }
+        self.stop_turn();
+        let Some(chat) = self.chats.get_mut(&id) else {
+            return;
+        };
+        chat.conversation.truncate(index);
+        chat.conversation.start_reply();
+        self.persist(&id);
+        self.hint.clear();
+        self.streaming = Some(id.clone());
+        self.rounds = 0;
+        self.request_round(&id);
     }
 
     /// Opens a new chat with a copy of the open chat's messages up to and
@@ -73,7 +98,7 @@ impl AgentApp {
         if conversation
             .messages()
             .get(index)
-            .is_none_or(|m| m.role != Role::User)
+            .is_none_or(|m| m.role != Role::User || m.notice)
         {
             return;
         }

@@ -12,6 +12,7 @@ mod mcp;
 mod permissions;
 mod settings;
 mod skills;
+mod tasks;
 mod tools;
 
 use eframe::egui;

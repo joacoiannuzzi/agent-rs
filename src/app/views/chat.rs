@@ -110,7 +110,7 @@ impl TranscriptState {
             conversation
                 .messages()
                 .get(index)
-                .is_some_and(|m: &Message| m.role == Role::User)
+                .is_some_and(|m: &Message| m.role == Role::User && !m.notice)
         };
         if self.edit.as_ref().is_some_and(|e| !editable(e.index)) {
             self.edit = None;
@@ -302,6 +302,10 @@ fn message_block(
         return None;
     }
 
+    if message.notice {
+        notice_message(ui, message, ctx);
+        return None;
+    }
     let (content, mut action) = match message.role {
         Role::User => user_message(ui, message, ctx.query),
         Role::Assistant => assistant_message(ui, message, ctx, cache),
@@ -407,6 +411,34 @@ fn action_row(
     }
     ui.advance_cursor_after_rect(row);
     click
+}
+
+/// News the app gave the model about background tasks: one muted line,
+/// with the message itself on click.
+fn notice_message(ui: &mut egui::Ui, message: &Message, ctx: &MessageCtx<'_>) {
+    let muted = theme::muted(ui.visuals());
+    let text = message.text();
+    let body = text
+        .trim()
+        .strip_prefix("<task-notification>")
+        .and_then(|t| t.strip_suffix("</task-notification>"))
+        .unwrap_or(&text)
+        .trim();
+    let first = body.lines().next().unwrap_or_default();
+    egui::CollapsingHeader::new(
+        RichText::new(format!("Background task update · {first}"))
+            .small()
+            .color(muted),
+    )
+    .id_salt(("task-notice", ctx.chat_id, ctx.index))
+    .default_open(false)
+    .show(ui, |ui| {
+        ui.add(
+            egui::Label::new(RichText::new(body).monospace().size(13.0).color(muted))
+                .selectable(true)
+                .wrap(),
+        );
+    });
 }
 
 /// What the user did in the inline editor.
@@ -719,10 +751,30 @@ fn tool_card(
                     ToolKind::Plan => "Plan",
                     ToolKind::Ask => "Question",
                     ToolKind::Mcp => "MCP",
+                    ToolKind::Agent => "Agent",
+                    ToolKind::Task => "Task",
                 };
                 ui.label(RichText::new(title).small().strong().color(muted));
                 if let Some(dir) = &run.workdir {
                     ui.label(RichText::new(format!("in {dir}")).small().color(muted));
+                }
+                if runs_in_background(run) {
+                    let label = match &run.task {
+                        Some(id) => format!("background · {id}"),
+                        None => "background".to_owned(),
+                    };
+                    let hover = match run.kind {
+                        ToolKind::Agent => {
+                            "Keeps working after the call returns; its report comes back \
+                             when it is done. Stop it from the task list above the message box."
+                        }
+                        _ => {
+                            "Keeps running after the call returns, with no time limit. \
+                             Stop it from the task list above the message box."
+                        }
+                    };
+                    ui.label(RichText::new(label).small().color(theme::ACCENT))
+                        .on_hover_text(hover);
                 }
                 if run.auto_approved {
                     ui.label(
@@ -786,9 +838,12 @@ fn tool_card(
                                 "Run it now, and run this tool, with any arguments, \
                                  without asking for the rest of this chat.",
                             ),
-                            ToolKind::Patch | ToolKind::Read | ToolKind::Plan | ToolKind::Ask => {
-                                None
-                            }
+                            ToolKind::Patch
+                            | ToolKind::Read
+                            | ToolKind::Plan
+                            | ToolKind::Ask
+                            | ToolKind::Agent
+                            | ToolKind::Task => None,
                         };
                         if let Some(hover) = always
                             && ui.button("Always allow").on_hover_text(hover).clicked()
@@ -800,10 +855,11 @@ fn tool_card(
                 ToolState::Running => {
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        let label = if is_patch {
-                            "Applying…"
-                        } else {
-                            "Running…"
+                        let label = match run.kind {
+                            ToolKind::Patch => "Applying…",
+                            ToolKind::Agent => "Working…",
+                            ToolKind::Task => "Waiting…",
+                            _ => "Running…",
                         };
                         ui.label(RichText::new(label).color(muted));
                     });
@@ -843,6 +899,22 @@ fn tool_card(
         });
     ui.add_space(4.0);
     action
+}
+
+/// A shell call asking to run in the background.
+/// Whether a shell command or sub-agent was started in the background, to
+/// keep going after its call returned.
+fn runs_in_background(run: &ToolRun) -> bool {
+    match run.kind {
+        ToolKind::Shell => {
+            run.task.is_some()
+                || crate::tools::shell::ShellCall::parse(&run.arguments)
+                    .is_ok_and(|call| call.run_in_background)
+        }
+        ToolKind::Agent => crate::tools::tasks::SpawnCall::parse(&run.arguments)
+            .is_ok_and(|call| call.run_in_background),
+        _ => false,
+    }
 }
 
 /// A tool's output in a scrolling box; `follow` keeps the end in view as it grows.
@@ -889,7 +961,17 @@ fn state_badge(ui: &mut egui::Ui, run: &ToolRun) {
             Some(0) => ("Applied".to_owned(), SUCCESS),
             _ => ("Failed".to_owned(), error),
         },
-        ToolState::Finished if matches!(run.kind, ToolKind::Read | ToolKind::Mcp) => {
+        ToolState::Finished
+            if run.task.is_some() && run.exit_code == Some(0) && runs_in_background(run) =>
+        {
+            ("In background".to_owned(), muted)
+        }
+        ToolState::Finished
+            if matches!(
+                run.kind,
+                ToolKind::Read | ToolKind::Mcp | ToolKind::Agent | ToolKind::Task
+            ) =>
+        {
             match run.exit_code {
                 Some(0) => ("Done".to_owned(), SUCCESS),
                 _ => ("Failed".to_owned(), error),

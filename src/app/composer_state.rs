@@ -60,7 +60,11 @@ impl PromptHistory {
 /// The user's prompts in `messages`, newest first, without blanks or repeats in a row.
 pub fn prompts(messages: &[Message]) -> Vec<String> {
     let mut prompts: Vec<String> = Vec::new();
-    for message in messages.iter().rev().filter(|m| m.role == Role::User) {
+    for message in messages
+        .iter()
+        .rev()
+        .filter(|m| m.role == Role::User && !m.notice)
+    {
         let text = message.text();
         if !text.trim().is_empty() && prompts.last() != Some(&text) {
             prompts.push(text);

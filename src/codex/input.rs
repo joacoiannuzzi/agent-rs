@@ -86,7 +86,7 @@ pub fn user_item(text: &str, attachments: &[Attachment]) -> Value {
 
 /// An output item in the shape the API accepts back as input. Requests are
 /// sent with `store: false`, so item ids would point at nothing and are dropped.
-fn replay_item(item: &Value) -> Option<Value> {
+pub fn replay_item(item: &Value) -> Option<Value> {
     match item["type"].as_str()? {
         "message" => {
             let text: Vec<&str> = item["content"]

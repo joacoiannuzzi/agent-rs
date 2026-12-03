@@ -90,6 +90,10 @@ src/
     plan.rs          update_plan: the model's task checklist
     ask.rs           ask_user: a question with options to pick from
     ui.rs            tools the app answers itself (plan, ask): no approval
+    tasks.rs         spawn_agent, task_output, stop_task: background work, no approval
+  tasks/
+    mod.rs           background tasks: status, unread output, news for the model
+    agent.rs         sub-agents: their own model loop, calls checked by the approval mode
   skills/
     mod.rs           finding skill folders (SKILL.md), project over user
     frontmatter.rs   forgiving SKILL.md frontmatter reader
@@ -104,6 +108,7 @@ src/
     mod.rs           AgentApp: state, events, actions
     agent.rs         agent loop: model rounds, tool approval, results
     agent/auto.rs    Auto mode in the loop: rules, classifier requests, results
+    agent/tasks.rs   background commands and sub-agents in the loop, task news turns
     mcp.rs           MCP events, adding/editing/removing servers, sign-in, the config file
     mcp_form.rs      the add/edit server dialog's fields and checks
     settings_ui.rs   settings window, text size, export/import, notifications
@@ -122,7 +127,8 @@ src/
                      composer (+ skill_picker: the / menu), attachments,
                      context meter and panel, settings (+ skills_settings,
                      mcp_settings, mcp_dialog),
-                     plan (pinned list and transcript note), question card
+                     plan (pinned list and transcript note), question card,
+                     tasks (background task list above the composer)
 ```
 
 ## Shell tool
@@ -143,6 +149,39 @@ the model picks another `workdir`, with no stdin and a 120-second timeout (the m
 for up to 10 minutes). Their output shows in the chat as it arrives. The model sees up to 16 KB of output; longer output keeps its start
 and end. A turn stops after 50 rounds of tool calls. **Stop** ends the turn and kills any
 running command.
+
+## Background tasks and sub-agents
+
+Commands that keep running (dev servers, watchers, long builds) can run in the background:
+the model calls `exec_command` with `run_in_background: true`. It still needs your approval
+like any command (its card says *background*), then the call returns at once with a task id
+such as `shell-3` while the command keeps running with no time limit, in its own process
+group. The model reads what it printed since it last looked with `task_output` (optionally
+waiting up to 10 minutes for it to end) and stops it with `stop_task`, which kills the
+command and everything it started.
+
+`spawn_agent` hands a self-contained task to a sub-agent: a model loop of its own, with a
+fresh context, the same model and effort, and the chat's folder. The model can start several
+in one round to work side by side. A sub-agent reads files and searches the web freely; it
+can run commands and apply patches only when they would run without asking, since it can't
+ask you: never in Ask mode, what the rules or the safety check allow in Auto mode, anything
+in Bypass mode, plus commands the chat always allows. The mode is checked at each call, so
+switching modes reaches running sub-agents. By default the call waits for the sub-agent's
+report (its card shows the log as it works); with `run_in_background: true` it returns at
+once.
+
+The open chat's tasks are listed above the message box: what each one is, how long it has
+run (and a sub-agent's current step), or how it ended. Click one for its output, log and
+report; **Stop** ends it, × hides an ended one. When a background task ends, the model is
+told in a `<task-notification>` message (shown in the chat as a folded *Background task
+update* line). If no reply is in progress it gets a turn right away to act on it, even in a
+chat that isn't open; otherwise the news waits for the reply in progress to end, or goes
+before your next message in that chat. A chat starts at most 10 such turns in a row before
+you write again. Tasks you stop yourself are reported but start no turn. With notifications
+on, a task ending while the window is in the background shows one. Stopping a reply stops
+the sub-agents it was waiting for but leaves background tasks running; deleting a chat stops
+its tasks, and quitting stops them all. Tasks aren't saved: their ids don't carry over
+to the next launch.
 
 ## Plans and questions
 

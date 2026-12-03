@@ -58,6 +58,10 @@ pub enum ToolKind {
     /// Calls a tool on an MCP server; `name` is its `mcp__<server>__<tool>`
     /// function and `command` shows the server and tool.
     Mcp,
+    /// Hands a task to a sub-agent (`spawn_agent`); `command` is its title.
+    Agent,
+    /// Reads or stops a background task (`task_output`, `stop_task`).
+    Task,
 }
 
 /// One tool call the model made, and what came of it.
@@ -92,6 +96,10 @@ pub struct ToolRun {
     /// What Auto mode made of the call, if it checked it.
     #[serde(default, skip_serializing_if = "AutoCheck::is_empty")]
     pub auto_check: AutoCheck,
+    /// The background task this call started or waits on (`shell-1`,
+    /// `agent-2`), if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
 }
 
 impl ToolRun {
@@ -171,6 +179,10 @@ pub struct Message {
     /// before messages had timestamps.
     #[serde(default)]
     pub created_at: u64,
+    /// A user-role message the app wrote, not the user: news about
+    /// background tasks (`<task-notification>`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub notice: bool,
     // Chats saved before messages had parts.
     #[serde(default, skip_serializing, rename = "text")]
     legacy_text: String,
@@ -188,6 +200,7 @@ impl Message {
             usage: None,
             attachments: Vec::new(),
             created_at: now(),
+            notice: false,
             legacy_text: String::new(),
             legacy_reasoning: String::new(),
         }
@@ -382,6 +395,14 @@ impl Conversation {
         ));
     }
 
+    /// A message from the app to the model, such as background task news.
+    pub fn push_notice(&mut self, text: String) {
+        self.push_user(text);
+        if let Some(message) = self.messages.last_mut() {
+            message.notice = true;
+        }
+    }
+
     /// A user message with files attached.
     pub fn push_user_with(&mut self, text: String, attachments: Vec<Attachment>) {
         self.push_user(text);
@@ -509,6 +530,7 @@ mod tests {
             result: result.map(str::to_owned),
             auto_approved: false,
             auto_check: Default::default(),
+            task: None,
         })
     }
 

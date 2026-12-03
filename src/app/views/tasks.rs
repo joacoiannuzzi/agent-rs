@@ -1,0 +1,252 @@
+//! The open chat's background tasks, above the composer: each background
+//! command or sub-agent with its status, a Stop button while it runs, and
+//! its output (or a sub-agent's log and report) when clicked.
+
+use std::time::Duration;
+
+use eframe::egui::{self, Align, Color32, CornerRadius, Id, Layout, Margin, RichText, Sense};
+
+use super::centered_column;
+use super::chat::SUCCESS;
+use super::plan::{chevron, close_button};
+use crate::app::action::Action;
+use crate::app::theme;
+use crate::tasks::{Task, TaskKind, TaskStatus, format_duration};
+
+/// Tallest the list grows before it scrolls.
+const MAX_LIST_HEIGHT: f32 = 260.0;
+/// Tallest a task's output grows before it scrolls.
+const MAX_OUTPUT_HEIGHT: f32 = 180.0;
+
+/// The task list; `tasks` are the chat's tasks the user hasn't hidden.
+pub fn panel(ui: &mut egui::Ui, chat_id: &str, tasks: &[&Task]) -> Option<Action> {
+    let mut action = None;
+    let open_id = Id::unique(("tasks-panel-open", chat_id));
+    let mut open = ui.data_mut(|d| *d.get_persisted_mut_or(open_id, true));
+    let running = tasks.iter().filter(|t| t.is_running()).count();
+    if running > 0 {
+        // Elapsed times tick.
+        ui.ctx().request_repaint_after(Duration::from_secs(1));
+    }
+    let visuals = ui.visuals().clone();
+    let muted = theme::muted(&visuals);
+
+    centered_column(ui, |ui| {
+        egui::Frame::new()
+            .fill(theme::surface(&visuals))
+            .stroke(theme::border(&visuals))
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(Margin::symmetric(12, 8))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let header = ui.horizontal(|ui| {
+                    chevron(ui, open);
+                    ui.label(
+                        RichText::new("Background tasks")
+                            .small()
+                            .strong()
+                            .color(muted),
+                    );
+                    let summary = match running {
+                        0 => "all ended".to_owned(),
+                        n => format!("{n} running"),
+                    };
+                    ui.label(RichText::new(summary).small().color(muted));
+                });
+                let toggle = ui
+                    .interact(header.response.rect, open_id.with("toggle"), Sense::click())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                if toggle.clicked() {
+                    open = !open;
+                }
+                if open {
+                    egui::ScrollArea::vertical()
+                        .id_salt(("tasks-panel-list", chat_id))
+                        .max_height(MAX_LIST_HEIGHT)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            for task in tasks {
+                                if let Some(a) = row(ui, task) {
+                                    action = Some(a);
+                                }
+                            }
+                        });
+                }
+            });
+        ui.add_space(8.0);
+    });
+    ui.data_mut(|d| d.insert_persisted(open_id, open));
+    action
+}
+
+/// One task: what it is and how it is doing; click to show its output.
+fn row(ui: &mut egui::Ui, task: &Task) -> Option<Action> {
+    let mut action = None;
+    let expanded_id = Id::unique(("task-row-open", &task.id));
+    let mut expanded = ui.data_mut(|d| *d.get_temp_mut_or(expanded_id, false));
+    let muted = theme::muted(ui.visuals());
+    ui.add_space(2.0);
+    let line = ui.horizontal(|ui| {
+        chevron(ui, expanded);
+        let kind = match task.kind {
+            TaskKind::Shell => "Shell",
+            TaskKind::Agent => "Agent",
+        };
+        ui.label(RichText::new(kind).small().strong().color(muted));
+        ui.label(RichText::new(&task.id).small().color(muted));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if task.is_running() {
+                let stop = ui.small_button("Stop").on_hover_text(match task.kind {
+                    TaskKind::Shell => "Kill the command and what it started",
+                    TaskKind::Agent => "End the sub-agent",
+                });
+                if stop.clicked() {
+                    action = Some(Action::StopTask(task.id.clone()));
+                }
+            } else if close_button(ui, "Hide this task").clicked() {
+                action = Some(Action::DismissTask(task.id.clone()));
+            }
+            status(ui, task);
+            let right = ui.min_rect().left();
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                let title = match task.kind {
+                    TaskKind::Shell => RichText::new(first_line(&task.title)).monospace(),
+                    TaskKind::Agent => RichText::new(&task.title),
+                };
+                ui.add(egui::Label::new(title.small()).truncate())
+                    .on_hover_text(&task.title);
+            });
+            right
+        })
+        .inner
+    });
+    // The line toggles the details; the buttons keep their own clicks.
+    let mut toggle_rect = line.response.rect;
+    toggle_rect.max.x = line.inner - 4.0;
+    let toggle = ui
+        .interact(toggle_rect, expanded_id.with("toggle"), Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    if toggle.clicked() && action.is_none() {
+        expanded = !expanded;
+    }
+    if expanded {
+        details(ui, task);
+    }
+    ui.data_mut(|d| d.insert_temp(expanded_id, expanded));
+    action
+}
+
+/// How the task is doing, colored: running with its time (and a sub-agent's
+/// current step), or how it ended.
+fn status(ui: &mut egui::Ui, task: &Task) {
+    let visuals = ui.visuals();
+    let (muted, error) = (theme::muted(visuals), visuals.error_fg_color);
+    let elapsed = format_duration(task.elapsed());
+    let (text, color): (String, Color32) = match &task.status {
+        TaskStatus::Running => {
+            let text = match &task.activity {
+                Some(activity) => format!("{} · {elapsed}", first_line(activity)),
+                None => elapsed,
+            };
+            ui.label(RichText::new(text).small().color(muted));
+            ui.add(egui::Spinner::new().size(12.0));
+            return;
+        }
+        TaskStatus::Exited(Some(0)) => (format!("Exit 0 · {elapsed}"), SUCCESS),
+        TaskStatus::Exited(Some(code)) => (format!("Exit {code} · {elapsed}"), error),
+        TaskStatus::Exited(None) => (format!("Killed · {elapsed}"), error),
+        TaskStatus::Done => (format!("Done · {elapsed}"), SUCCESS),
+        TaskStatus::Failed(_) => (format!("Failed · {elapsed}"), error),
+        TaskStatus::Stopped { .. } => (format!("Stopped · {elapsed}"), muted),
+    };
+    let label = ui.label(RichText::new(text).small().strong().color(color));
+    if let TaskStatus::Failed(reason) = &task.status {
+        label.on_hover_text(reason);
+    }
+}
+
+/// The task's folder or prompt, its output or log, and a sub-agent's report.
+fn details(ui: &mut egui::Ui, task: &Task) {
+    let muted = theme::muted(ui.visuals());
+    ui.indent(("task-details", &task.id), |ui| {
+        match task.kind {
+            TaskKind::Shell => {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(format!("$ {}", task.title))
+                            .monospace()
+                            .small(),
+                    )
+                    .selectable(true)
+                    .wrap(),
+                );
+                ui.label(
+                    RichText::new(format!("in {}", task.detail))
+                        .small()
+                        .color(muted),
+                );
+            }
+            TaskKind::Agent => {
+                egui::CollapsingHeader::new(RichText::new("Prompt").small().color(muted))
+                    .id_salt(("task-prompt", &task.id))
+                    .default_open(false)
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::Label::new(RichText::new(&task.detail).small())
+                                .selectable(true)
+                                .wrap(),
+                        );
+                    });
+            }
+        }
+        if let TaskStatus::Failed(reason) = &task.status {
+            ui.label(
+                RichText::new(reason)
+                    .small()
+                    .color(ui.visuals().error_fg_color),
+            );
+        }
+        if task.output.is_empty() {
+            if task.result.is_none() {
+                let note = if task.is_running() {
+                    "No output yet."
+                } else {
+                    "No output."
+                };
+                ui.label(RichText::new(note).small().italics().color(muted));
+            }
+        } else {
+            egui::ScrollArea::vertical()
+                .id_salt(("task-output", &task.id))
+                .max_height(MAX_OUTPUT_HEIGHT)
+                .stick_to_bottom(task.is_running())
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::Label::new(RichText::new(&task.output).monospace().size(12.0))
+                            .selectable(true)
+                            .wrap(),
+                    );
+                });
+        }
+        if let Some(report) = &task.result
+            && task.kind == TaskKind::Agent
+        {
+            ui.label(RichText::new("Report").small().strong().color(muted));
+            egui::ScrollArea::vertical()
+                .id_salt(("task-report", &task.id))
+                .max_height(MAX_OUTPUT_HEIGHT)
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::Label::new(RichText::new(report))
+                            .selectable(true)
+                            .wrap(),
+                    );
+                });
+        }
+    });
+    ui.add_space(4.0);
+}
+
+fn first_line(text: &str) -> &str {
+    text.lines().next().unwrap_or_default()
+}

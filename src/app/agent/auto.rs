@@ -29,7 +29,9 @@ impl AgentApp {
             ToolKind::Patch => (CallKind::Patch, run.command.clone()),
             // MCP tools always go to the classifier, with their arguments.
             ToolKind::Mcp => (CallKind::Tool, run.arguments.clone()),
-            ToolKind::Read | ToolKind::Plan | ToolKind::Ask => return,
+            ToolKind::Read | ToolKind::Plan | ToolKind::Ask | ToolKind::Agent | ToolKind::Task => {
+                return;
+            }
         };
         let review = CallReview {
             kind,
@@ -133,7 +135,7 @@ impl AgentApp {
     }
 
     /// The model checks run on: the one chosen in Settings, else a small one.
-    fn classifier_model(&self) -> Option<&crate::codex::ModelInfo> {
+    pub(super) fn classifier_model(&self) -> Option<&crate::codex::ModelInfo> {
         let crate::app::state::ModelsState::Ready(models) = &self.models else {
             return None;
         };
@@ -145,7 +147,7 @@ impl AgentApp {
     }
 
     /// The chat's latest user messages, oldest first, for what the user asked for.
-    fn recent_user_messages(&self, chat_id: &str) -> Vec<String> {
+    pub(super) fn recent_user_messages(&self, chat_id: &str) -> Vec<String> {
         let Some(chat) = self.chats.get(chat_id) else {
             return Vec::new();
         };
@@ -154,7 +156,7 @@ impl AgentApp {
             .messages()
             .iter()
             .rev()
-            .filter(|m| m.role == Role::User)
+            .filter(|m| m.role == Role::User && !m.notice)
             .map(|m| m.text())
             .filter(|text| !text.trim().is_empty())
             .take(classifier::USER_MESSAGES)

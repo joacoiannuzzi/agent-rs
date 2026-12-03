@@ -21,6 +21,10 @@ pub enum Action {
     Send(String),
     Stop,
     ApproveTool(String),
+    /// Stop a background command or sub-agent, by task id.
+    StopTask(String),
+    /// Hide an ended task from the task list.
+    DismissTask(String),
     DenyTool(String),
     /// Open the dialog that confirms bypass mode.
     AskBypassPermissions,

@@ -411,6 +411,7 @@ mod tests {
             result: Some("The user chose: Rust".into()),
             auto_approved: false,
             auto_check: Default::default(),
+            task: None,
         }));
         reply.push_text("Rust is fast.");
         c.finish_reply(Status::Done);

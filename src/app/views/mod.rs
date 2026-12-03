@@ -16,6 +16,7 @@ pub mod settings;
 pub mod sidebar;
 pub mod skill_picker;
 pub mod skills_settings;
+pub mod tasks;
 
 use eframe::egui;
 

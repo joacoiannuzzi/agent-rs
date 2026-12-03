@@ -39,7 +39,7 @@ pub fn pinned(ui: &mut egui::Ui, pinned: &PinnedPlan<'_>) -> Option<Action> {
                     ui.label(RichText::new("Plan").small().strong().color(muted));
                     ui.label(RichText::new(plan.progress()).small().color(muted));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let close = close_button(ui);
+                        let close = close_button(ui, "Hide the plan until it changes");
                         if close.clicked() {
                             action = Some(Action::DismissPlan(pinned.chat_id.to_owned()));
                         }
@@ -136,7 +136,7 @@ fn marker(ui: &mut egui::Ui, status: StepStatus, running: bool) {
 }
 
 /// A small triangle: pointing down when open, right when folded.
-fn chevron(ui: &mut egui::Ui, open: bool) {
+pub(super) fn chevron(ui: &mut egui::Ui, open: bool) {
     let (rect, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
     let c = rect.center();
     let s = 3.5;
@@ -158,8 +158,8 @@ fn chevron(ui: &mut egui::Ui, open: bool) {
         .add(egui::Shape::convex_polygon(points, color, Stroke::NONE));
 }
 
-/// An × that closes the plan.
-fn close_button(ui: &mut egui::Ui) -> egui::Response {
+/// A small × button; `hover` says what it closes.
+pub(super) fn close_button(ui: &mut egui::Ui, hover: &str) -> egui::Response {
     let size = 20.0;
     let (rect, response) = ui.allocate_exact_size(vec2(size, size), Sense::click());
     let p = theme::palette(ui.visuals());
@@ -180,7 +180,7 @@ fn close_button(ui: &mut egui::Ui) -> egui::Response {
         .line_segment([c + vec2(-s, s), c + vec2(s, -s)], stroke);
     response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text("Hide the plan until it changes")
+        .on_hover_text(hover)
 }
 
 /// Where the model updated the plan: one line with its progress; the steps

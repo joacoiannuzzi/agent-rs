@@ -5,6 +5,7 @@ pub mod files;
 pub mod patch;
 pub mod plan;
 pub mod shell;
+pub mod tasks;
 pub mod ui;
 
 use serde_json::{Value, json};
@@ -17,10 +18,28 @@ pub fn specs(freeform: bool) -> Vec<Value> {
     } else {
         patch::function_spec()
     };
-    let mut specs = vec![shell::spec(), apply_patch];
+    let mut specs = vec![shell::spec(true), apply_patch];
     specs.extend(files::specs());
     specs.push(web_search_spec());
     specs.extend(ui::specs());
+    specs.extend(tasks::specs());
+    specs
+}
+
+/// Tool definitions for a sub-agent: reading files and searching the web,
+/// plus commands and patches when `can_change` (they may still be refused
+/// when called). No background tasks, sub-agents or interface tools.
+pub fn agent_specs(freeform: bool, can_change: bool) -> Vec<Value> {
+    let mut specs = files::specs();
+    specs.push(web_search_spec());
+    if can_change {
+        specs.push(shell::spec(false));
+        specs.push(if freeform {
+            patch::freeform_spec()
+        } else {
+            patch::function_spec()
+        });
+    }
     specs
 }
 

@@ -52,7 +52,12 @@ pub fn open(run: &mut ToolRun) {
             run.result = Some(plan::UPDATED.to_owned());
         }
         ToolKind::Ask => run.state = ToolState::Asking,
-        ToolKind::Shell | ToolKind::Patch | ToolKind::Read | ToolKind::Mcp => {}
+        ToolKind::Shell
+        | ToolKind::Patch
+        | ToolKind::Read
+        | ToolKind::Mcp
+        | ToolKind::Agent
+        | ToolKind::Task => {}
     }
 }
 
@@ -104,6 +109,7 @@ mod tests {
             result: None,
             auto_approved: false,
             auto_check: Default::default(),
+            task: None,
         };
         open(&mut run);
         run

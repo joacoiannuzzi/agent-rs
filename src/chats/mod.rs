@@ -99,7 +99,9 @@ impl Chat {
     /// The first user message and the first finished reply, once both exist.
     pub fn first_exchange(&self) -> Option<(String, String)> {
         let messages = self.conversation.messages();
-        let user = messages.iter().find(|m| m.role == Role::User)?;
+        let user = messages
+            .iter()
+            .find(|m| m.role == Role::User && !m.notice)?;
         let reply = messages
             .iter()
             .filter(|m| m.role == Role::Assistant && m.status == Status::Done)
@@ -146,6 +148,8 @@ impl Chat {
                             }
                             ToolKind::Ask => format!("> Asked: {}", run.command),
                             ToolKind::Mcp => format!("> {} `{}`", run.command, run.arguments),
+                            ToolKind::Agent => format!("> Sub-agent: {}", run.command),
+                            ToolKind::Task => format!("> {}", run.command),
                         };
                         out.push_str(&block);
                         out.push_str("\n\n");
