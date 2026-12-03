@@ -32,6 +32,11 @@ pub enum BackendEvent {
         chat_id: ChatId,
         result: Result<String, String>,
     },
+    /// More output from a running shell command.
+    ToolOutput {
+        call_id: String,
+        chunk: String,
+    },
     ToolFinished {
         call_id: String,
         output: ShellOutput,
@@ -188,10 +193,18 @@ impl Backend {
 
     // ---- tools ----
 
+    /// Runs a shell command, reporting its output as it arrives and its result at the end.
     pub fn run_shell(&mut self, call_id: String, call: ShellCall, default_dir: PathBuf) {
         let emit = self.emitter.clone();
         let handle = self.rt.spawn(async move {
-            let output = call.run(&default_dir).await;
+            let output = call
+                .run(&default_dir, |chunk| {
+                    emit.send(BackendEvent::ToolOutput {
+                        call_id: call_id.clone(),
+                        chunk: chunk.to_owned(),
+                    })
+                })
+                .await;
             emit.send(BackendEvent::ToolFinished { call_id, output });
         });
         self.tools.retain(|task| !task.is_finished());

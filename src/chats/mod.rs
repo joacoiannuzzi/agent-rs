@@ -2,6 +2,7 @@
 
 mod store;
 
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -31,6 +32,21 @@ pub struct Chat {
     #[serde(default)]
     pub pinned: bool,
     pub conversation: Conversation,
+    /// The folder the chat works in; `None` uses the default folder.
+    #[serde(default)]
+    pub workdir: Option<PathBuf>,
+    /// Shell commands the user chose to always allow in this chat.
+    #[serde(default)]
+    pub allowed_commands: Vec<AllowedCommand>,
+}
+
+/// A shell command that runs without asking, as long as it is exactly the
+/// same command in the same folder.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AllowedCommand {
+    pub command: String,
+    /// Where the command runs, resolved to a full path.
+    pub dir: PathBuf,
 }
 
 /// All chats, most recently updated first, kept in sync with the store.
@@ -40,6 +56,23 @@ pub struct Chats {
 }
 
 impl Chat {
+    /// Whether `command` in `dir` was always allowed.
+    pub fn allows(&self, command: &str, dir: &Path) -> bool {
+        self.allowed_commands
+            .iter()
+            .any(|allowed| allowed.command == command && allowed.dir == dir)
+    }
+
+    /// Always allows `command` in `dir` from now on.
+    pub fn allow(&mut self, command: &str, dir: &Path) {
+        if !self.allows(command, dir) {
+            self.allowed_commands.push(AllowedCommand {
+                command: command.to_owned(),
+                dir: dir.to_owned(),
+            });
+        }
+    }
+
     /// The first user message and the first finished reply, once both exist.
     pub fn first_exchange(&self) -> Option<(String, String)> {
         let messages = self.conversation.messages();
@@ -146,6 +179,8 @@ impl Chats {
                 user_titled: false,
                 pinned: false,
                 conversation: Conversation::default(),
+                workdir: None,
+                allowed_commands: Vec::new(),
             },
         );
         id
@@ -318,5 +353,29 @@ mod tests {
         assert_eq!(chats.iter().next().unwrap().id, b);
         chats.touch(&a);
         assert_eq!(chats.iter().next().unwrap().id, a);
+    }
+
+    #[test]
+    fn allows_only_the_exact_command_in_the_same_folder() {
+        let (mut chats, _) = Chats::load(None);
+        let id = chats.create("a");
+        let chat = chats.get_mut(&id).unwrap();
+        assert!(!chat.allows("cargo test", Path::new("/p")));
+        chat.allow("cargo test", Path::new("/p"));
+        chat.allow("cargo test", Path::new("/p"));
+        assert_eq!(chat.allowed_commands.len(), 1);
+        assert!(chat.allows("cargo test", Path::new("/p")));
+        assert!(!chat.allows("cargo test ", Path::new("/p")));
+        assert!(!chat.allows("cargo test", Path::new("/q")));
+        assert!(!chat.allows("cargo test --release", Path::new("/p")));
+    }
+
+    #[test]
+    fn reads_chats_saved_without_a_folder() {
+        let json = r#"{"id":"1","title":"t","created_at":0,"updated_at":0,
+                       "conversation":{"messages":[]}}"#;
+        let chat: Chat = serde_json::from_str(json).unwrap();
+        assert_eq!(chat.workdir, None);
+        assert!(chat.allowed_commands.is_empty());
     }
 }

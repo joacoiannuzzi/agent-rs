@@ -6,7 +6,7 @@ use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 
 use super::centered_column;
 use crate::app::action::Action;
-use crate::app::theme;
+use crate::app::{theme, workspace};
 use crate::conversation::{
     Conversation, Message, Part, Role, Status, ToolKind, ToolRun, ToolState, WebSearch,
 };
@@ -120,6 +120,9 @@ fn assistant_message(
     let muted = theme::muted(ui.visuals());
     let streaming = message.status == Status::Streaming;
     let last = message.parts.len().saturating_sub(1);
+    // The approval shortcuts act on the first call waiting for approval.
+    let first_pending = message.tools().find(|run| run.state == ToolState::Pending);
+    let first_pending = first_pending.map(|run| run.call_id.as_str());
 
     for (part_index, part) in message.parts.iter().enumerate() {
         let key = (chat_id, index, part_index);
@@ -141,7 +144,8 @@ fn assistant_message(
                 CommonMarkViewer::new().show(ui, cache, text);
             }
             Part::Tool(run) => {
-                if let Some(a) = tool_card(ui, key, run) {
+                let shortcuts = first_pending == Some(run.call_id.as_str());
+                if let Some(a) = tool_card(ui, key, run, shortcuts) {
                     action = Some(a);
                 }
             }
@@ -217,7 +221,8 @@ fn web_search_row(ui: &mut egui::Ui, search: &WebSearch, streaming: bool) {
 }
 
 /// A command or patch the model wants to run, with its approval buttons or its result.
-fn tool_card(ui: &mut egui::Ui, key: Key<'_>, run: &ToolRun) -> Option<Action> {
+/// `shortcuts` shows the approval shortcuts on its buttons.
+fn tool_card(ui: &mut egui::Ui, key: Key<'_>, run: &ToolRun, shortcuts: bool) -> Option<Action> {
     let mut action = None;
     let visuals = ui.visuals().clone();
     let muted = theme::muted(&visuals);
@@ -254,7 +259,10 @@ fn tool_card(ui: &mut egui::Ui, key: Key<'_>, run: &ToolRun) -> Option<Action> {
                             .small()
                             .color(ui.visuals().warn_fg_color),
                     )
-                    .on_hover_text("Ran without asking because permissions were bypassed.");
+                    .on_hover_text(
+                        "Ran without asking: permissions were bypassed, \
+                         or the command is always allowed in this chat.",
+                    );
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     state_badge(ui, run);
@@ -281,11 +289,30 @@ fn tool_card(ui: &mut egui::Ui, key: Key<'_>, run: &ToolRun) -> Option<Action> {
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
                         let label = if is_patch { "Apply" } else { "Run" };
-                        if ui.add(theme::primary_button(ui, label)).clicked() {
+                        let hint = shortcuts.then(workspace::approve_hint);
+                        if ui.add(approve_button(ui, label, hint)).clicked() {
                             action = Some(Action::ApproveTool(run.call_id.clone()));
                         }
-                        if ui.button("Deny").clicked() {
+                        let deny = if shortcuts {
+                            let hint = RichText::new(workspace::DENY_HINT).small().color(muted);
+                            egui::Button::new(("Deny", hint))
+                        } else {
+                            egui::Button::new("Deny")
+                        };
+                        if ui.add(deny).clicked() {
                             action = Some(Action::DenyTool(run.call_id.clone()));
+                        }
+                        // Patches are never allowed for good.
+                        if run.kind == ToolKind::Shell
+                            && ui
+                                .button("Always allow")
+                                .on_hover_text(
+                                    "Run it now, and run this exact command in this folder \
+                                     without asking for the rest of this chat.",
+                                )
+                                .clicked()
+                        {
+                            action = Some(Action::AlwaysAllowTool(run.call_id.clone()));
                         }
                     });
                 }
@@ -299,6 +326,10 @@ fn tool_card(ui: &mut egui::Ui, key: Key<'_>, run: &ToolRun) -> Option<Action> {
                         };
                         ui.label(RichText::new(label).color(muted));
                     });
+                    // Output so far, following the end as it grows.
+                    if !run.output.is_empty() {
+                        output_scroll(ui, key, &run.output, true);
+                    }
                 }
                 // The file list above already says what an applied patch did.
                 ToolState::Finished if is_patch && run.exit_code == Some(0) => {}
@@ -311,27 +342,14 @@ fn tool_card(ui: &mut egui::Ui, key: Key<'_>, run: &ToolRun) -> Option<Action> {
                         .wrap(),
                     );
                 }
-                ToolState::Finished | ToolState::Invalid if !run.output.is_empty() => {
+                // Stopped commands keep the output they printed before.
+                ToolState::Finished | ToolState::Invalid | ToolState::Cancelled
+                    if !run.output.is_empty() =>
+                {
                     egui::CollapsingHeader::new(RichText::new("Output").small().color(muted))
                         .id_salt(("tool-output", key))
                         .default_open(false)
-                        .show(ui, |ui| {
-                            egui::ScrollArea::vertical()
-                                .id_salt(("tool-output-scroll", key))
-                                .max_height(260.0)
-                                // Near the bottom of the chat the space left is small;
-                                // don't shrink below the content (or this height).
-                                .min_scrolled_height(260.0)
-                                .show(ui, |ui| {
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(&run.output).monospace().size(13.0),
-                                        )
-                                        .selectable(true)
-                                        .wrap(),
-                                    );
-                                });
-                        });
+                        .show(ui, |ui| output_scroll(ui, key, &run.output, false));
                 }
                 ToolState::Finished => {
                     ui.label(RichText::new("No output.").small().italics().color(muted));
@@ -341,6 +359,39 @@ fn tool_card(ui: &mut egui::Ui, key: Key<'_>, run: &ToolRun) -> Option<Action> {
         });
     ui.add_space(4.0);
     action
+}
+
+/// A tool's output in a scrolling box; `follow` keeps the end in view as it grows.
+fn output_scroll(ui: &mut egui::Ui, key: Key<'_>, output: &str, follow: bool) {
+    egui::ScrollArea::vertical()
+        .id_salt(("tool-output-scroll", key))
+        .max_height(260.0)
+        // Near the bottom of the chat the space left is small;
+        // don't shrink below the content (or this height).
+        .min_scrolled_height(260.0)
+        .stick_to_bottom(follow)
+        .show(ui, |ui| {
+            ui.add(
+                egui::Label::new(RichText::new(output).monospace().size(13.0))
+                    .selectable(true)
+                    .wrap(),
+            );
+        });
+}
+
+/// The filled approve button, with the shortcut after its label when given.
+fn approve_button(ui: &egui::Ui, label: &str, hint: Option<&str>) -> egui::Button<'static> {
+    let Some(hint) = hint else {
+        return theme::primary_button(ui, label);
+    };
+    let p = theme::palette(ui.visuals());
+    let label = RichText::new(label).color(p.panel).strong();
+    let hint = RichText::new(hint)
+        .small()
+        .color(p.panel.gamma_multiply(0.7));
+    egui::Button::new((label, hint))
+        .fill(p.strong)
+        .corner_radius(CornerRadius::same(10))
 }
 
 fn state_badge(ui: &mut egui::Ui, run: &ToolRun) {

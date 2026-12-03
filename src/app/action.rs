@@ -33,4 +33,18 @@ pub enum Action {
     ReloadModels,
     /// Light or dark; `None` follows the system.
     SetTheme(Option<eframe::egui::Theme>),
+    // Workspace & tools
+    /// Pick the open chat's folder with the system folder picker.
+    ChooseWorkdir,
+    /// Work in this folder in the open chat.
+    SetWorkdir(std::path::PathBuf),
+    /// Start new chats in this folder.
+    SetDefaultWorkdir(std::path::PathBuf),
+    /// Show this folder in Finder or Explorer.
+    RevealWorkdir(std::path::PathBuf),
+    /// Run a shell command now, and its exact repeats in the same folder
+    /// without asking for the rest of the chat.
+    AlwaysAllowTool(String),
+    /// Forget the commands always allowed in the open chat.
+    ClearAllowedCommands,
 }

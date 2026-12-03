@@ -7,6 +7,7 @@ mod theme;
 mod views;
 #[cfg(target_os = "macos")]
 mod window_buttons;
+mod workspace;
 
 use std::path::PathBuf;
 
@@ -38,8 +39,10 @@ pub struct AgentApp {
     streaming: Option<ChatId>,
     /// Model rounds so far in the turn in progress.
     rounds: usize,
-    /// Where commands run unless the model picks a directory.
+    /// Where commands run when neither the chat nor the settings pick a folder: home.
     workdir: PathBuf,
+    /// The folder picked for the chat that has no messages yet, if any.
+    new_chat_workdir: Option<PathBuf>,
     /// Run commands without asking. Not saved: every launch starts by asking.
     bypass_permissions: bool,
     /// The dialog confirming bypass mode is open.
@@ -81,6 +84,7 @@ impl AgentApp {
             chat_dialog: None,
             search: Search::default(),
             workdir: dirs::home_dir().unwrap_or_else(|| PathBuf::from(".")),
+            new_chat_workdir: None,
             blank: Conversation::default(),
             notice: (!errors.is_empty()).then(|| errors.join("\n")),
             composer: Composer {
@@ -103,6 +107,7 @@ impl AgentApp {
                     self.on_stream_failed(error);
                 }
             }
+            BackendEvent::ToolOutput { call_id, chunk } => self.on_tool_output(&call_id, &chunk),
             BackendEvent::ToolFinished { call_id, output } => {
                 self.on_tool_finished(&call_id, output)
             }
@@ -251,6 +256,13 @@ impl AgentApp {
             Action::SelectEffort(effort) => self.settings.effort = Some(effort),
             Action::ReloadModels => self.reload_models(),
             Action::SetTheme(theme) => self.settings.theme = theme,
+            // Workspace & tools
+            Action::ChooseWorkdir => self.choose_workdir(),
+            Action::SetWorkdir(dir) => self.set_workdir(dir),
+            Action::SetDefaultWorkdir(dir) => self.set_default_workdir(dir),
+            Action::RevealWorkdir(dir) => self.reveal_workdir(&dir),
+            Action::AlwaysAllowTool(call_id) => self.always_allow_tool(&call_id),
+            Action::ClearAllowedCommands => self.clear_allowed_commands(),
         }
     }
 
@@ -293,6 +305,7 @@ impl AgentApp {
         if ui.input_mut(|i| i.consume_shortcut(&SEARCH_SHORTCUT)) {
             actions.push(Action::FocusSearch);
         }
+        actions.extend(self.approval_shortcut(ui.ctx()));
         let palette = theme::palette(ui.visuals());
 
         if self.settings.sidebar_open {
@@ -326,11 +339,16 @@ impl AgentApp {
             .show_separator_line(false)
             .show(ui, |ui| {
                 let chat = self.current.as_deref().and_then(|id| self.chats.get(id));
+                let workdir = self.current_workdir();
                 let props = views::header::HeaderProps {
                     account,
                     chat,
                     sidebar_open: self.settings.sidebar_open,
                     theme: self.settings.theme,
+                    workspace: views::header::WorkspaceProps {
+                        workdir: &workdir,
+                        settings: &self.settings,
+                    },
                 };
                 actions.extend(views::header::show(ui, props));
             });

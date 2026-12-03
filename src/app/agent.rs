@@ -3,6 +3,8 @@
 //! invalid), the results go back to the model in the next round. The turn ends
 //! when a round calls no tools.
 
+use std::path::{Path, PathBuf};
+
 use serde_json::Value;
 
 use super::AgentApp;
@@ -30,7 +32,7 @@ impl AgentApp {
 
         let id = match &self.current {
             Some(id) if self.chats.get(id).is_some() => id.clone(),
-            _ => self.chats.create(&text),
+            _ => self.create_chat(&text),
         };
         let Some(chat) = self.chats.get_mut(&id) else {
             return;
@@ -44,6 +46,19 @@ impl AgentApp {
         self.streaming = Some(id.clone());
         self.rounds = 0;
         self.request_round(&id);
+    }
+
+    /// Starts a chat in the folder picked for it, or the default for new chats.
+    fn create_chat(&mut self, first_message: &str) -> String {
+        let id = self.chats.create(first_message);
+        let dir = self
+            .new_chat_workdir
+            .take()
+            .or_else(|| self.settings.default_workdir.clone());
+        if let Some(chat) = self.chats.get_mut(&id) {
+            chat.workdir = dir;
+        }
+        id
     }
 
     /// Stops the turn in progress, if any.
@@ -91,6 +106,7 @@ impl AgentApp {
                     // Reading never needs approval.
                     Some((call_id, ToolKind::Read)) => self.run_tool(&call_id, false),
                     Some((call_id, _)) if self.bypass_permissions => self.run_tool(&call_id, true),
+                    Some((_, ToolKind::Shell)) => self.run_allowed_tools(),
                     _ => {}
                 }
             }
@@ -112,6 +128,66 @@ impl AgentApp {
 
     pub(super) fn approve_tool(&mut self, call_id: &str) {
         self.run_tool(call_id, false);
+    }
+
+    /// Runs a waiting shell command, and from now on runs the same command in
+    /// the same folder without asking, for the rest of the chat. Patches are
+    /// never allowed this way.
+    pub(super) fn always_allow_tool(&mut self, call_id: &str) {
+        let Some(id) = self.streaming.clone() else {
+            return;
+        };
+        let dir = self.workdir_for(Some(&id));
+        let Some((command, command_dir)) = self
+            .streaming_reply()
+            .and_then(|reply| reply.tool_mut(call_id))
+            .filter(|run| run.kind == ToolKind::Shell && run.state == ToolState::Pending)
+            .map(|run| (run.command.clone(), command_dir(run, &dir)))
+        else {
+            return;
+        };
+        if let Some(chat) = self.chats.get_mut(&id) {
+            chat.allow(&command, &command_dir);
+        }
+        self.persist(&id);
+        self.run_tool(call_id, false);
+        // Identical commands already waiting in this round run too.
+        self.run_allowed_tools();
+    }
+
+    /// Runs the waiting shell commands that the chat always allows.
+    fn run_allowed_tools(&mut self) {
+        let Some(id) = self.streaming.clone() else {
+            return;
+        };
+        let dir = self.workdir_for(Some(&id));
+        let waiting: Vec<(String, String, PathBuf)> = self
+            .streaming_reply()
+            .map(|reply| {
+                reply
+                    .tools()
+                    .filter(|run| run.kind == ToolKind::Shell && run.state == ToolState::Pending)
+                    .map(|run| {
+                        (
+                            run.call_id.clone(),
+                            run.command.clone(),
+                            command_dir(run, &dir),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let Some(chat) = self.chats.get(&id) else {
+            return;
+        };
+        let allowed: Vec<String> = waiting
+            .into_iter()
+            .filter(|(_, command, dir)| chat.allows(command, dir))
+            .map(|(call_id, ..)| call_id)
+            .collect();
+        for call_id in allowed {
+            self.run_tool(&call_id, true);
+        }
     }
 
     /// Turns bypass mode on or off. Turning it on also runs commands that are
@@ -149,23 +225,22 @@ impl AgentApp {
         let Some(run) = job else {
             return;
         };
+        // The chat's folder as it is now: a change mid-chat applies from the next call.
+        let workdir = self.workdir_for(self.streaming.as_deref());
         match run.kind {
             // Pending calls were checked when they arrived, so parsing succeeds.
             ToolKind::Shell => match ShellCall::parse(&run.arguments) {
-                Ok(call) => self
-                    .backend
-                    .run_shell(call_id.to_owned(), call, self.workdir.clone()),
+                Ok(call) => self.backend.run_shell(call_id.to_owned(), call, workdir),
                 Err(error) => self.on_tool_finished(call_id, ShellOutput::error(error)),
             },
             ToolKind::Patch => {
-                let dir = shell::resolve_dir(run.workdir.as_deref(), &self.workdir);
+                let dir = command_dir(&run, &workdir);
                 self.backend.run_patch(call_id.to_owned(), run.command, dir);
             }
             ToolKind::Read => match FileCall::parse(&run.name, &run.arguments) {
-                Ok(call) => {
-                    self.backend
-                        .run_file_tool(call_id.to_owned(), call, self.workdir.clone())
-                }
+                Ok(call) => self
+                    .backend
+                    .run_file_tool(call_id.to_owned(), call, workdir),
                 Err(text) => self.on_file_tool_finished(call_id, FileOutput { ok: false, text }),
             },
         }
@@ -185,11 +260,25 @@ impl AgentApp {
         self.advance_turn();
     }
 
+    /// Adds output from a running command to its card.
+    pub(super) fn on_tool_output(&mut self, call_id: &str, chunk: &str) {
+        self.update_tool(call_id, |run| {
+            if run.state == ToolState::Running {
+                shell::append_live_output(&mut run.output, chunk);
+            }
+        });
+    }
+
     pub(super) fn on_tool_finished(&mut self, call_id: &str, output: ShellOutput) {
         self.update_tool(call_id, |run| {
             if run.state == ToolState::Running {
                 run.state = ToolState::Finished;
-                run.output = output.for_display();
+                // A command that timed out keeps what it printed before it was stopped.
+                run.output = if output.timed_out && !run.output.is_empty() {
+                    format!("{}\n\n{}", run.output.trim_end(), output.for_display())
+                } else {
+                    output.for_display()
+                };
                 run.exit_code = output.exit_code;
                 run.result = Some(output.for_model());
             }
@@ -273,7 +362,7 @@ impl AgentApp {
             input: conversation_input(&chat.conversation),
             tools: tools::specs(freeform),
             parallel_tool_calls: parallel,
-            environment: self.environment(),
+            environment: self.environment(&self.workdir_for(Some(chat_id))),
         };
         self.backend.send_chat(request);
     }
@@ -325,8 +414,8 @@ impl AgentApp {
         }
     }
 
-    /// Facts about this machine for the system prompt.
-    fn environment(&self) -> String {
+    /// Facts about this machine for the system prompt; `workdir` is the chat's folder.
+    fn environment(&self, workdir: &Path) -> String {
         let approval = if self.bypass_permissions {
             "off. Commands and patches run as soon as you call the tool, without the user seeing \
 them first, so be careful with anything that changes files or settings"
@@ -334,14 +423,20 @@ them first, so be careful with anything that changes files or settings"
             "on. The user sees each command and patch and approves it before it runs"
         };
         format!(
-            "Environment:\n- Operating system: {}\n- Shell: {}\n- Default working directory: {}\n\
+            "Environment:\n- Operating system: {}\n- Shell: {}\n- Default working directory: {} \
+(the folder the user chose for this chat; commands and relative paths start here)\n\
 - Command approval: {approval}.\n- `read_files`, `list_dir` and `grep_files` only read and never need \
 approval; prefer them over shell commands for looking at files.",
             std::env::consts::OS,
             shell::shell_name(),
-            self.workdir.display()
+            workdir.display()
         )
     }
+}
+
+/// Where a shell command or patch runs: its own `workdir`, relative to the chat's folder.
+fn command_dir(run: &ToolRun, chat_dir: &Path) -> PathBuf {
+    shell::resolve_dir(run.workdir.as_deref(), chat_dir)
 }
 
 /// A tool run for a `function_call` or `custom_tool_call` output item; other
