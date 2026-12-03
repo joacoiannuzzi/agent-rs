@@ -133,6 +133,8 @@ pub enum Action {
     Regenerate(usize),
     /// Open a new chat holding a copy of the messages up to and including this index.
     BranchFrom(usize),
+    /// Review or revert the files the agent's patches changed.
+    Checkpoint(super::checkpoints::CheckpointAction),
 
     // Plan & questions
     /// Answer the question the model waits on (`ask_user`).

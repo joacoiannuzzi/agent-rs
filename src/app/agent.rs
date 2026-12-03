@@ -397,6 +397,7 @@ impl AgentApp {
     }
 
     pub(super) fn on_patch_finished(&mut self, call_id: &str, output: PatchOutput) {
+        self.record_patch(call_id, &output.changes);
         self.update_tool(call_id, |run| {
             if run.state == ToolState::Running {
                 run.state = ToolState::Finished;

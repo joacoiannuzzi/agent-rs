@@ -92,6 +92,11 @@ src/
     ui.rs            tools the app answers itself (plan, ask): no approval
     terminal.rs      exec_command with tty: commands in a pseudo-terminal, plain-text output
     tasks.rs         spawn_agent, task_output, stop_task, write_stdin: background work
+  checkpoints/
+    mod.rs           files before and after each applied patch, per chat
+    store.rs         checkpoints/<chat id>/: index.json and content blobs (0600)
+    revert.rs        putting a turn's files back, conflict checks
+    diff.rs          line diff (Myers), unified hunks, per-file diffs
   tasks/
     mod.rs           background tasks: status, unread output, news for the model
     agent.rs         sub-agents: their own model loop, calls checked by the approval mode
@@ -121,12 +126,15 @@ src/
     git_info.rs      git branch, changes and last commit of the chat's folder, off the UI thread
     composer_state.rs  prompt history, attachments, Esc to stop
     transcript.rs    edit, regenerate and branch
+    checkpoints.rs   recording patches, reverting and rewinding turns, opening diffs
     ui_tools.rs      pinned plan, answering questions, 1–4 shortcuts
     skills.rs        skill scans off the UI thread, on/off, load_skill runs
     action.rs        actions views emit
     state.rs         login, models, composer state
     theme.rs         colors, fonts, spacing
-    views/           login, header, sidebar, chat (+ chat/: find, buttons, time),
+    views/           login, header, sidebar, chat (+ chat/: find, buttons, time,
+                     changes: review and revert on turns), diff (review and
+                     revert dialogs),
                      composer (+ skill_picker: the / menu), attachments,
                      context meter and panel, settings (+ skills_settings,
                      mcp_settings, mcp_dialog),
@@ -154,6 +162,30 @@ the model picks another `workdir`, with no stdin and a 120-second timeout (the m
 for up to 10 minutes). Their output shows in the chat as it arrives. The model sees up to 16 KB of output; longer output keeps its start
 and end. A turn stops after 50 rounds of tool calls. **Stop** ends the turn and kills any
 running command.
+
+## Undo and diffs
+
+Before a patch is applied, the app keeps a copy of every file it touches (or notes that it
+didn't exist) and of what the patch left there, saved per chat in
+`<data dir>/agent-rs/checkpoints/<chat id>/` (readable only by you, deleted with the chat).
+Files over 1 MB aren't copied, so changes to them can't be reverted or shown.
+
+A message whose turn changed files gets two more buttons on hover:
+
+- **Review changes** opens a diff of everything the turn's patches changed, file by file,
+  with unchanged stretches folded away and **Copy diff** for a unified diff. Clicking a file
+  in the info panel's **Files changed** list shows its changes over the whole chat, and an
+  applied patch's card has **Review changes** for just that patch.
+- **Revert changes** puts the files the turn changed back the way they were before it. That
+  also undoes later turns' changes to those files (and follows a file a later patch moved),
+  so reverting an older turn rewinds those files to that point. The confirmation lists the
+  files, and warns about any that changed since the agent wrote them, by you or a command,
+  since reverting overwrites those edits. **Also rewind the chat** reverts every file
+  changed from that message on, removes the message and everything after it, and puts the
+  message back in the message box. Reverted turns are marked in the transcript.
+
+Only `apply_patch` is tracked: files changed by shell commands (or by sub-agents) are not
+recorded and stay as they are when you revert. A branched chat starts without file history.
 
 ## Background tasks and sub-agents
 
@@ -381,8 +413,8 @@ the chat, in flat sections of icon rows:
 - **Background tasks** (output, reports, **Stop**) and the **Plan**, when there are any.
 - **Environment**: the folder (a menu to reveal it, copy its path, change it or use it for
   new chats), its git branch, uncommitted changes and last commit, and the system.
-- **Activity**: tool calls by kind, the files patches changed and the latest calls (click
-  one to scroll to it).
+- **Activity**: tool calls by kind, the files patches changed (click one for its diff) and
+  the latest calls (click one to scroll to it).
 - **MCP servers** (click one to reconnect, turn it off or edit it), **Skills** and
   always-allowed commands.
 

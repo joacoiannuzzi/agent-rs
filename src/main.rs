@@ -5,6 +5,7 @@ mod attachment;
 mod auth;
 mod backend;
 mod chats;
+mod checkpoints;
 mod codex;
 mod conversation;
 mod fs_util;

@@ -22,6 +22,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
+use crate::checkpoints::{FileChange, FileState};
+
 pub const NAME: &str = "apply_patch";
 
 const BEGIN: &str = "*** Begin Patch";
@@ -326,6 +328,9 @@ pub struct PatchOutput {
     pub success: bool,
     /// One line per file (`A path`, `M path`, `D path`), or the error.
     pub summary: String,
+    /// Each file written or removed, with its contents before and after, for
+    /// checkpoints. Also filled when writing failed partway.
+    pub changes: Vec<FileChange>,
 }
 
 impl PatchOutput {
@@ -340,14 +345,20 @@ impl PatchOutput {
 
 /// Applies a patch with paths relative to `dir`.
 pub fn apply(patch: &str, dir: &Path) -> PatchOutput {
-    match plan(patch, dir).and_then(|changes| write(&changes)) {
+    let (result, changes) = match plan(patch, dir) {
+        Ok(planned) => write(&planned),
+        Err(error) => (Err(error), Vec::new()),
+    };
+    match result {
         Ok(summary) => PatchOutput {
             success: true,
             summary,
+            changes,
         },
         Err(summary) => PatchOutput {
             success: false,
             summary,
+            changes,
         },
     }
 }
@@ -426,38 +437,71 @@ fn plan(patch: &str, dir: &Path) -> Result<Vec<Change>, String> {
         .collect()
 }
 
-fn write(changes: &[Change]) -> Result<String, String> {
+/// Writes the planned changes in order. Returns the summary (or the first
+/// error) and what each file looked like before and after, as far as it got.
+fn write(changes: &[Change]) -> (Result<String, String>, Vec<FileChange>) {
     let mut lines = Vec::new();
+    let mut recorded = Vec::new();
     for change in changes {
-        match change {
-            Change::Write {
-                path,
-                contents,
-                remove,
-                line,
-            } => {
-                if let Some(parent) = path.parent() {
-                    std::fs::create_dir_all(parent)
-                        .map_err(|e| format!("Cannot create {}: {e}", parent.display()))?;
-                }
-                std::fs::write(path, contents)
-                    .map_err(|e| format!("Cannot write {}: {e}", path.display()))?;
-                if let Some(old) = remove
-                    && old != path
-                {
-                    std::fs::remove_file(old)
-                        .map_err(|e| format!("Cannot remove {}: {e}", old.display()))?;
-                }
-                lines.push(line.clone());
+        if let Err(error) = write_one(change, &mut recorded) {
+            return (Err(error), recorded);
+        }
+        lines.push(match change {
+            Change::Write { line, .. } | Change::Delete { line, .. } => line.clone(),
+        });
+    }
+    (Ok(lines.join("\n")), recorded)
+}
+
+/// Writes one change, adding each file it touched to `recorded`. A move
+/// records its destination (with where it came from) before its source.
+fn write_one(change: &Change, recorded: &mut Vec<FileChange>) -> Result<(), String> {
+    match change {
+        Change::Write {
+            path,
+            contents,
+            remove,
+            ..
+        } => {
+            let before = FileState::read(path);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("Cannot create {}: {e}", parent.display()))?;
             }
-            Change::Delete { path, line } => {
-                std::fs::remove_file(path)
-                    .map_err(|e| format!("Cannot delete {}: {e}", path.display()))?;
-                lines.push(line.clone());
+            std::fs::write(path, contents)
+                .map_err(|e| format!("Cannot write {}: {e}", path.display()))?;
+            let moved_from = remove.as_ref().filter(|old| *old != path);
+            recorded.push(FileChange {
+                path: path.clone(),
+                before,
+                after: FileState::of(contents.clone().into_bytes()),
+                moved_from: moved_from.cloned(),
+            });
+            if let Some(old) = moved_from {
+                let before = FileState::read(old);
+                std::fs::remove_file(old)
+                    .map_err(|e| format!("Cannot remove {}: {e}", old.display()))?;
+                recorded.push(FileChange {
+                    path: old.clone(),
+                    before,
+                    after: FileState::Missing,
+                    moved_from: None,
+                });
             }
         }
+        Change::Delete { path, .. } => {
+            let before = FileState::read(path);
+            std::fs::remove_file(path)
+                .map_err(|e| format!("Cannot delete {}: {e}", path.display()))?;
+            recorded.push(FileChange {
+                path: path.clone(),
+                before,
+                after: FileState::Missing,
+                moved_from: None,
+            });
+        }
     }
-    Ok(lines.join("\n"))
+    Ok(())
 }
 
 /// The file's new contents after its chunks are applied in order.
@@ -760,6 +804,43 @@ mod tests {
             "one\n2\nthree\n"
         );
         assert!(!dir.join("a.txt").exists() && !dir.join("gone.txt").exists());
+
+        // Each file it touched, as it was before and after, for undo.
+        let text = |s: &str| FileState::Contents(s.as_bytes().to_vec());
+        let seen: Vec<(PathBuf, FileState, FileState, Option<PathBuf>)> = out
+            .changes
+            .into_iter()
+            .map(|c| (c.path, c.before, c.after, c.moved_from))
+            .collect();
+        assert_eq!(
+            seen,
+            vec![
+                (
+                    dir.join("nested/new.txt"),
+                    FileState::Missing,
+                    text("hi\n"),
+                    None
+                ),
+                (
+                    dir.join("b.txt"),
+                    FileState::Missing,
+                    text("one\n2\nthree\n"),
+                    Some(dir.join("a.txt"))
+                ),
+                (
+                    dir.join("a.txt"),
+                    text("one\ntwo\nthree\n"),
+                    FileState::Missing,
+                    None
+                ),
+                (
+                    dir.join("gone.txt"),
+                    text("bye\n"),
+                    FileState::Missing,
+                    None
+                ),
+            ]
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 
