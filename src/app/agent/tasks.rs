@@ -229,7 +229,7 @@ which returns what it prints next; read it with `{}` and stop it with `{}`. A \
             description: call.description.clone(),
             prompt: call.prompt.clone(),
             workdir: workdir.to_owned(),
-            environment: agent_environment(workdir),
+            environment: agent_environment(workdir) + &self.project_docs_section(workdir),
             mode: self.shared_mode.clone(),
             allowed: self
                 .chats

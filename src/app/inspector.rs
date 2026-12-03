@@ -37,6 +37,7 @@ impl AgentApp {
             mcp_servers: self.backend.mcp().servers(),
             skills: self.skills.enabled(&self.settings.disabled_skills),
             git: git.as_ref(),
+            project_docs: self.project_doc_files(&workdir),
         };
         inspector::show(ui, &props)
     }

@@ -270,6 +270,19 @@ fn chats(ui: &mut egui::Ui, props: &SettingsProps<'_>, actions: &mut Vec<Action>
     );
     ui.add_space(14.0);
 
+    heading(ui, "Project instructions");
+    let mut on = props.settings.project_instructions;
+    if ui.checkbox(&mut on, "Use AGENTS.md / CLAUDE.md").changed() {
+        actions.push(Action::SetProjectInstructions(on));
+    }
+    hint(
+        ui,
+        "Sends your own ~/.codex/AGENTS.md and ~/.claude/CLAUDE.md, and the project's \
+         AGENTS.md or CLAUDE.md files from the repository root down to the chat's folder, \
+         to the model with every request (up to 32 KiB in all).",
+    );
+    ui.add_space(14.0);
+
     auto_mode::show(ui, props, actions);
     ui.add_space(14.0);
 

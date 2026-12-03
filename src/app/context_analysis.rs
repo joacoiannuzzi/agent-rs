@@ -4,7 +4,7 @@
 //! match the tokens the last reply reported. The context panel shows them.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
@@ -18,6 +18,7 @@ use crate::chats::ChatId;
 use crate::codex::{ChatRequest, message_input};
 use crate::conversation::{Conversation, Status};
 use crate::permissions::PermissionMode;
+use crate::project_docs;
 
 /// Characters of text per token, roughly, for English prose and code.
 const CHARS_PER_TOKEN: usize = 4;
@@ -47,6 +48,8 @@ const BIG_TOOLS: f64 = 0.1;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Category {
     System,
+    /// AGENTS.md and CLAUDE.md files in the system prompt.
+    Instructions,
     Tools,
     User,
     Assistant,
@@ -60,8 +63,9 @@ pub enum Category {
 
 impl Category {
     /// Every category, in the order the panel lists them.
-    pub const ALL: [Category; 10] = [
+    pub const ALL: [Category; 11] = [
         Category::System,
+        Category::Instructions,
         Category::Tools,
         Category::Summary,
         Category::User,
@@ -77,6 +81,7 @@ impl Category {
     pub fn short_label(self) -> &'static str {
         match self {
             Category::System => "System prompt",
+            Category::Instructions => "Project instructions",
             Category::Tools => "Tool definitions",
             Category::User => "Your messages",
             Category::Assistant => "Replies",
@@ -92,6 +97,7 @@ impl Category {
     pub fn label(self) -> &'static str {
         match self {
             Category::System => "System prompt and environment",
+            Category::Instructions => "Project instructions (AGENTS.md, CLAUDE.md)",
             Category::Tools => "Tool definitions",
             Category::User => "Your messages",
             Category::Assistant => "Replies",
@@ -155,12 +161,7 @@ enum Source {
 impl Analysis {
     /// Measures `request`, the next request for `conversation`.
     pub fn new(request: &ChatRequest, conversation: &Conversation, window: u64) -> Self {
-        let mut items = vec![Item {
-            category: Category::System,
-            tokens: text_tokens(&request.developer_prompt()) + ITEM_OVERHEAD,
-            label: "System prompt and environment".to_owned(),
-            message: None,
-        }];
+        let mut items = system_items(&request.developer_prompt());
         items.extend(request.tools.iter().map(tool_item));
         let calls = tool_calls(&request.input);
         let sources = sources(conversation);
@@ -422,6 +423,40 @@ fn clip(text: &str, max: usize) -> String {
     }
     let cut: String = text.chars().take(max.saturating_sub(1)).collect();
     format!("{}…", cut.trim_end())
+}
+
+/// The system prompt, with each project instructions file in it as an item of its own.
+fn system_items(prompt: &str) -> Vec<Item> {
+    let files: Vec<Item> = project_docs::blocks(prompt)
+        .into_iter()
+        .map(|(path, len)| Item {
+            category: Category::Instructions,
+            tokens: chars_tokens(len),
+            label: doc_label(Path::new(&path)),
+            message: None,
+        })
+        .collect();
+    let in_files: u64 = files.iter().map(|item| item.tokens).sum();
+    let mut items = vec![Item {
+        category: Category::System,
+        tokens: text_tokens(prompt).saturating_sub(in_files) + ITEM_OVERHEAD,
+        label: "System prompt and environment".to_owned(),
+        message: None,
+    }];
+    items.extend(files);
+    items
+}
+
+/// `AGENTS.md in agent-rs`: the file and the folder it is in.
+fn doc_label(path: &Path) -> String {
+    let name = path.file_name().map_or_else(
+        || path.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    );
+    match path.parent().and_then(Path::file_name) {
+        Some(dir) => format!("{name} in {}", dir.to_string_lossy()),
+        None => name,
+    }
 }
 
 fn tool_item(spec: &Value) -> Item {
@@ -784,6 +819,35 @@ mod tests {
         assert_eq!(analysis.items[2].label, "Your message: run the tests");
         assert_eq!(analysis.items[6].label, "Reply: All tests pass.");
         assert_eq!(analysis.free(), 100_000 - analysis.used());
+    }
+
+    #[test]
+    fn project_instructions_are_items_of_their_own() {
+        use crate::project_docs::{DocFile, ProjectDocs, Scope};
+
+        let c = Conversation::default();
+        let docs = ProjectDocs {
+            files: vec![DocFile {
+                path: "/work/agent-rs/AGENTS.md".into(),
+                scope: Scope::Project,
+                text: "x".repeat(4000),
+                truncated: false,
+            }],
+        };
+        let mut with_docs = request(&c, Vec::new());
+        with_docs.environment.push_str(&docs.prompt_section());
+        let plain = Analysis::new(&request(&c, Vec::new()), &c, 100_000);
+        let analysis = Analysis::new(&with_docs, &c, 100_000);
+
+        let item = &analysis.items[1];
+        assert_eq!(item.category, Category::Instructions);
+        assert_eq!(item.label, "AGENTS.md in agent-rs");
+        assert!(item.tokens > 1000);
+        // What isn't in the file (the section's header) stays with the system prompt.
+        let system = analysis.total(Category::System);
+        assert!(system > plain.total(Category::System));
+        assert!(system < plain.total(Category::System) + 100);
+        assert_eq!(analysis.used(), system + item.tokens);
     }
 
     #[test]
