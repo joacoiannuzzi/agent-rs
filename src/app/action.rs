@@ -33,4 +33,9 @@ pub enum Action {
     ReloadModels,
     /// Light or dark; `None` follows the system.
     SetTheme(Option<eframe::egui::Theme>),
+    // Composer
+    /// Send a message with files attached; `Send` is text only.
+    SendWithAttachments(String, Vec<crate::attachment::Attachment>),
+    /// Open the file picker to attach files to the composer.
+    PickAttachments,
 }

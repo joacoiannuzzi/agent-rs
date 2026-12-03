@@ -2,6 +2,7 @@
 
 use serde_json::{Value, json};
 
+use crate::attachment::Attachment;
 use crate::conversation::{Conversation, Role, Status};
 
 /// Context for the next request: every message, with assistant turns replayed
@@ -10,7 +11,7 @@ pub fn conversation_input(conversation: &Conversation) -> Vec<Value> {
     let mut input = Vec::new();
     for message in conversation.messages() {
         match message.role {
-            Role::User => input.push(message_item("user", &message.text())),
+            Role::User => input.push(user_item(&message.text(), &message.attachments)),
             Role::Assistant => {
                 if matches!(message.status, Status::Failed(_)) {
                     continue;
@@ -40,6 +41,32 @@ pub fn message_item(role: &str, text: &str) -> Value {
         "type": "message",
         "role": role,
         "content": [{ "type": kind, "text": text }],
+    })
+}
+
+/// A user message with its attachments: text files are inlined after the
+/// text as fenced blocks, images follow as `input_image` parts.
+pub fn user_item(text: &str, attachments: &[Attachment]) -> Value {
+    if attachments.is_empty() {
+        return message_item("user", text);
+    }
+    let mut blocks: Vec<String> = Vec::new();
+    if !text.is_empty() {
+        blocks.push(text.to_owned());
+    }
+    blocks.extend(attachments.iter().filter_map(Attachment::inline_text));
+    let mut content = Vec::new();
+    if !blocks.is_empty() {
+        content.push(json!({ "type": "input_text", "text": blocks.join("\n\n") }));
+    }
+    content.extend(attachments.iter().filter_map(|a| {
+        let url = a.data_url()?;
+        Some(json!({ "type": "input_image", "image_url": url }))
+    }));
+    json!({
+        "type": "message",
+        "role": "user",
+        "content": content,
     })
 }
 
@@ -130,6 +157,48 @@ mod tests {
         );
         assert_eq!(input[5]["type"], "custom_tool_call_output");
         assert_eq!(input[6], message_item("assistant", "Two files."));
+    }
+
+    #[test]
+    fn user_attachments_become_text_and_image_parts() {
+        use crate::attachment::AttachmentContent;
+
+        let file = Attachment {
+            name: "main.rs".into(),
+            path: Some("/src/main.rs".into()),
+            content: AttachmentContent::Text("fn main() {}\n".into()),
+        };
+        let image = Attachment {
+            name: "shot.png".into(),
+            path: None,
+            content: AttachmentContent::Image {
+                mime: "image/png".into(),
+                data: "AAAA".into(),
+            },
+        };
+        let mut c = Conversation::default();
+        c.push_user_with("what is this?".into(), vec![file, image.clone()]);
+        let input = conversation_input(&c);
+        assert_eq!(
+            input,
+            vec![json!({
+                "type": "message",
+                "role": "user",
+                "content": [
+                    {"type": "input_text",
+                     "text": "what is this?\n\nFile: /src/main.rs\n```\nfn main() {}\n```"},
+                    {"type": "input_image", "image_url": "data:image/png;base64,AAAA"},
+                ],
+            })]
+        );
+
+        // An image on its own sends no empty text part.
+        assert_eq!(
+            user_item("", &[image])["content"],
+            json!([{"type": "input_image", "image_url": "data:image/png;base64,AAAA"}])
+        );
+        // Without attachments the message is unchanged.
+        assert_eq!(user_item("hi", &[]), message_item("user", "hi"));
     }
 
     #[test]

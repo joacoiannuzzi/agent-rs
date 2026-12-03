@@ -1,3 +1,4 @@
+pub mod attachments;
 pub mod bypass_dialog;
 pub mod chat;
 pub mod chat_dialog;

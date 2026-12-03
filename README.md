@@ -121,6 +121,17 @@ header, to pin, rename, copy it as Markdown or delete it (deleting asks first). 
 stay at the top. The search box above the list (⌘K / Ctrl+K) filters chats by title and
 message text; Escape clears it. Chats stay on disk after signing out.
 
+## Composer
+
+Enter sends, Shift+Enter starts a new line. Up and Down walk through the prompts sent in
+the open chat (Up from the first line, Down from the last; going past the newest brings
+back what you were typing). Esc stops a streaming reply, like the Stop button.
+
+Attach files with the **+** button, by dropping them on the window, or by pasting an image.
+PNG, JPEG, GIF and WebP images (up to 20 MB) go to the model as images; other files are
+inlined into the message as text, up to 200 KB each. Binary files are refused. Attachments
+are saved with the chat, images included.
+
 ## Caveat
 
 This uses Codex's OAuth client and the ChatGPT Codex backend, which are not a public API.
