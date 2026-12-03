@@ -31,6 +31,7 @@ use crate::codex::ModelInfo;
 use crate::conversation::Conversation;
 use crate::mcp::Server;
 use crate::permissions::PermissionMode;
+use crate::permissions::saved::{Rule, Scope};
 use crate::skills::Skill;
 use crate::tasks::Task;
 use crate::tools::plan::Plan;
@@ -81,6 +82,8 @@ pub struct InspectorProps<'a> {
     pub skills: Vec<&'a Skill>,
     /// Git details of `workdir`; `None` while unknown or outside a repository.
     pub git: Option<&'a GitInfo>,
+    /// Saved "always allow" rules that apply in `workdir`.
+    pub saved_rules: Vec<(Scope, &'a Rule)>,
 }
 
 pub fn show(ui: &mut egui::Ui, props: &InspectorProps<'_>) -> Vec<Action> {

@@ -112,6 +112,8 @@ pub enum Action {
     AlwaysAllowTool(String),
     /// Forget the commands always allowed in the open chat.
     ClearAllowedCommands,
+    /// Save or forget an "always allow" rule for a project folder.
+    SavedRule(super::agent::saved::RuleAction),
 
     // Composer
     /// Send a message with files attached; `Send` is text only.

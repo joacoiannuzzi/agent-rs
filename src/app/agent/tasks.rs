@@ -236,6 +236,7 @@ which returns what it prints next; read it with `{}` and stop it with `{}`. A \
                 .get(&chat_id)
                 .map(|chat| chat.allowed_commands.clone())
                 .unwrap_or_default(),
+            saved: self.saved_rules.clone(),
             classifier: self.classifier_model().cloned(),
             user_messages: self.recent_user_messages(&chat_id),
         };

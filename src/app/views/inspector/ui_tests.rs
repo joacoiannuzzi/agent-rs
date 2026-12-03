@@ -19,6 +19,7 @@ use crate::codex::{ModelInfo, Usage};
 use crate::conversation::{Conversation, Part, Status, ToolKind, ToolRun, ToolState};
 use crate::mcp::{Server, ServerStatus};
 use crate::permissions::PermissionMode;
+use crate::permissions::saved::{Rule, Scope};
 use crate::skills::{Skill, Source};
 use crate::tasks::{TaskKind, TaskStatus, Tasks};
 use crate::tools::plan::{Plan, PlanStep, StepStatus};
@@ -42,6 +43,7 @@ struct Fixture {
     servers: Vec<Server>,
     skills: Vec<Skill>,
     git: Option<GitInfo>,
+    saved_rules: Vec<(Scope, Rule)>,
     dark: bool,
     actions: Vec<Action>,
 }
@@ -68,6 +70,7 @@ impl Fixture {
             servers: Vec::new(),
             skills: Vec::new(),
             git: None,
+            saved_rules: Vec::new(),
             dark: false,
             actions: Vec::new(),
         }
@@ -167,6 +170,11 @@ impl Fixture {
             mcp_servers: &self.servers,
             skills: self.skills.iter().collect(),
             git: self.git.as_ref(),
+            saved_rules: self
+                .saved_rules
+                .iter()
+                .map(|(scope, rule)| (scope.clone(), rule))
+                .collect(),
         }
     }
 }
@@ -660,6 +668,32 @@ fn always_allowed_lists_and_clears() {
         take(&mut harness).as_slice(),
         [Action::ClearAllowedCommands]
     ));
+}
+
+#[test]
+fn always_allowed_marks_saved_rules() {
+    let mut fixture = Fixture::new();
+    fixture.saved_rules = vec![
+        (
+            Scope::Folder(PathBuf::from("/Users/someone/dev/project")),
+            Rule::Prefix {
+                prefix: "cargo test".into(),
+            },
+        ),
+        (
+            Scope::Everywhere,
+            Rule::Tool {
+                function: "mcp__docs__search".into(),
+            },
+        ),
+    ];
+    let harness = fixture.harness();
+    // Shown for a new chat too, without a Clear button: they're removed in Settings.
+    assert!(has(&harness, "Always allowed section"));
+    assert!(has(&harness, "cargo test …"));
+    assert!(has(&harness, "mcp__docs__search"));
+    assert!(shows(&harness, "saved"));
+    assert!(harness.query_by_label("Clear").is_none());
 }
 
 // ---------------------------------------------------------------------------

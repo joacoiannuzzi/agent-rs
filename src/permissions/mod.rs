@@ -1,11 +1,12 @@
 //! Permission modes, and Auto mode's checks: whether a side-effectful call
 //! (a shell command, a patch, or another tool such as an MCP tool) can run
 //! without asking the user. Local rules decide the obvious cases; the rest go
-//! to a classifier model.
+//! to a classifier model. Saved "always allow" rules live in `saved`.
 
 pub mod classifier;
 mod lex;
 mod rules;
+pub mod saved;
 
 use std::path::{Path, PathBuf};
 

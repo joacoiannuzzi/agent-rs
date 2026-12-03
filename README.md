@@ -104,12 +104,14 @@ src/
     mod.rs           permission modes (Ask, Auto, Bypass), calls to check
     lex.rs           small shell lexer for the rules
     rules.rs         Auto mode's local rules: read-only commands, risky patterns
+    saved.rs         saved "always allow" rules per project folder: exact, prefix, MCP tool
     classifier.rs    Auto mode's model check: prompt, model choice, answer parsing
   app/
     mod.rs           AgentApp: state, events, actions
     agent.rs         agent loop: model rounds, tool approval, results
     agent/auto.rs    Auto mode in the loop: rules, classifier requests, results
     agent/tasks.rs   background commands and sub-agents in the loop, task news turns
+    agent/saved.rs   saving project rules from approval cards, running calls they cover
     mcp.rs           MCP events, adding/editing/removing servers, sign-in, the config file
     mcp_form.rs      the add/edit server dialog's fields and checks
     settings_ui.rs   settings window, text size, export/import, notifications
@@ -144,7 +146,8 @@ for its own approval, and the next round starts once all of them have a result.
 Each command shows up in the chat with **Run** and **Deny** buttons; nothing runs until you
 click Run. ⌘Enter (Ctrl+Enter) runs, and Escape denies, the first command waiting.
 **Always allow** runs a command and, for the rest of that chat, runs the exact same command
-in the same folder without asking (patches always ask). The approval menu next to the
+in the same folder without asking (patches always ask); the menu next to it saves a rule for
+the project instead (see [Always allow in a project](#always-allow-in-a-project)). The approval menu next to the
 message box (**Ask before commands**) switches to Auto or Bypass mode; Bypass asks for a
 confirmation first. In Bypass mode, commands run as soon as the model asks, are marked
 *auto-approved*, and the model is told approval is off. The mode lasts until you change it
@@ -186,7 +189,7 @@ fresh context, the same model and effort, and the chat's folder. The model can s
 in one round to work side by side. A sub-agent reads files and searches the web freely; it
 can run commands and apply patches only when they would run without asking, since it can't
 ask you: never in Ask mode, what the rules or the safety check allow in Auto mode, anything
-in Bypass mode, plus commands the chat always allows. The mode is checked at each call, so
+in Bypass mode, plus commands the chat always allows or a saved project rule covers. The mode is checked at each call, so
 switching modes reaches running sub-agents. By default the call waits for the sub-agent's
 report (its card shows the log as it works); with `run_in_background: true` it returns at
 once.
@@ -303,6 +306,40 @@ that would wait for you is checked first:
 Allowed calls run marked *auto-approved*, with the reason on the card; the rest wait for
 you with the reason shown. Checks count against your ChatGPT plan's usage like chat
 messages. The model is told that some calls run without you seeing them first.
+
+## Always allow in a project
+
+**Always allow** lasts for one chat. To keep a rule, open the small menu next to it on a
+command or MCP tool card: the call runs now and, from then on, without asking in that
+project folder, in every chat and after relaunching. For a command you can pick **this exact
+command** or **commands starting with** its first word or two (`cargo test`, `cargo`); for
+an MCP tool, **this tool** here or **in every folder**. Patches and typing into commands are
+never saved. A prefix rule matches whole words of a single simple command, so `cargo test`
+covers `cargo test --lib` but not `cargo testing`, and never a line with `;`, `&&`, `||`,
+`&`, pipes, redirects, subshells, `$(…)`, backticks or `$VAR`. Prefixes aren't offered for
+shells, interpreters and wrappers (`bash`, `python`, `env`, `xargs`, `sudo`, `npx`…), which
+would run anything. The risky patterns of [Auto mode](#auto-mode) win over a prefix: a `git`
+rule never runs `git push --force`. An exact command is what you approved word for word, so
+it runs as saved.
+
+Saved rules apply in Ask and Auto mode before any Auto-mode check, to commands run in the
+folder or a folder inside it (symlinks resolved), and their cards say which rule ran them.
+Sub-agents may run commands they cover. Settings → Chats lists them by folder, with
+**Remove** buttons; the conversation info panel lists the ones that apply to the open chat,
+marked *saved*. They live in `<config dir>/agent-rs/permissions.json`
+(`~/Library/Application Support/agent-rs/permissions.json` on macOS), never in your project:
+
+```json
+{
+  "everywhere": [{ "kind": "tool", "function": "mcp__docs__search" }],
+  "folders": {
+    "/Users/me/dev/app": [
+      { "kind": "command", "command": "make check" },
+      { "kind": "prefix", "prefix": "cargo test" }
+    ]
+  }
+}
+```
 
 ## Folders
 

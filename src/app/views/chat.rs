@@ -5,6 +5,7 @@ mod auto_note;
 mod buttons;
 mod find;
 mod mcp_card;
+mod save_rule;
 pub(super) mod time;
 
 use eframe::egui::text::LayoutJob;
@@ -794,7 +795,7 @@ fn tool_card(
                     )
                     .on_hover_text(
                         "Ran without asking: Auto mode allowed it, permissions were \
-                         bypassed, or the command is always allowed in this chat.",
+                         bypassed, or the command is always allowed in this chat or project.",
                     );
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -863,6 +864,9 @@ fn tool_card(
                             && ui.button("Always allow").on_hover_text(hover).clicked()
                         {
                             action = Some(Action::AlwaysAllowTool(run.call_id.clone()));
+                        }
+                        if let Some(saved) = save_rule::menu(ui, run) {
+                            action = Some(saved);
                         }
                     });
                 }
