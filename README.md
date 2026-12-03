@@ -87,7 +87,10 @@ src/
     config.rs        mcp.json: the "mcpServers" config file, ${VAR} expansion
     edit.rs          writing mcp.json from settings, keeping what it doesn't cover
     client.rs        JSON-RPC (stdio or HTTP): initialize, tools/list, tools/call
-    http.rs          Streamable HTTP and the older HTTP+SSE transport, sessions
+    http/mod.rs      HTTP transport: delivering messages, headers and tokens, retries
+    http/streamable.rs  Streamable HTTP sessions: headers, restarts, the GET stream, ending
+    http/sse.rs      the older HTTP+SSE transport: its event stream and message endpoint
+    http/response.rs answers as JSON or event streams, error text
     oauth.rs         discovery (RFC 9728, 8414), client registration (7591), tokens
     signin.rs        signing in to a remote server in the browser
     auth.rs          mcp-auth.json: per-server clients and tokens, refreshing
