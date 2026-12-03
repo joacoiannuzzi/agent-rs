@@ -103,6 +103,7 @@ mod tests {
             exit_code: None,
             result: None,
             auto_approved: false,
+            auto_check: Default::default(),
         };
         open(&mut run);
         run

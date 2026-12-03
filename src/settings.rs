@@ -26,6 +26,8 @@ pub struct Settings {
     pub suggest_next: bool,
     /// Names of skills turned off in Settings; every other skill found is on.
     pub disabled_skills: Vec<String>,
+    /// The model Auto mode checks calls with; `None` picks a small one.
+    pub classifier_model: Option<String>,
 }
 
 impl Default for Settings {
@@ -41,6 +43,7 @@ impl Default for Settings {
             recent_workdirs: Vec::new(),
             suggest_next: true,
             disabled_skills: Vec::new(),
+            classifier_model: None,
         }
     }
 }

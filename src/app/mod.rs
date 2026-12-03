@@ -30,6 +30,7 @@ use crate::backend::{Backend, BackendEvent};
 use crate::chats::{ChatId, ChatStore, Chats};
 use crate::codex::ModelInfo;
 use crate::conversation::{Conversation, Status};
+use crate::permissions::PermissionMode;
 use crate::settings::Settings;
 
 const NEW_CHAT_SHORTCUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::N);
@@ -52,8 +53,8 @@ pub struct AgentApp {
     workdir: PathBuf,
     /// The folder picked for the chat that has no messages yet, if any.
     new_chat_workdir: Option<PathBuf>,
-    /// Run commands without asking. Not saved: every launch starts by asking.
-    bypass_permissions: bool,
+    /// How commands and patches get approved. Not saved: every launch starts by asking.
+    permission_mode: PermissionMode,
     /// The dialog confirming bypass mode is open.
     confirm_bypass: bool,
     /// The open rename or delete dialog, if any.
@@ -99,7 +100,7 @@ impl AgentApp {
             current: None,
             streaming: None,
             rounds: 0,
-            bypass_permissions: false,
+            permission_mode: PermissionMode::Ask,
             confirm_bypass: false,
             chat_dialog: None,
             preview: None,
@@ -198,6 +199,11 @@ impl AgentApp {
             }
             BackendEvent::Compacted { id, result } => self.on_compacted(id, result),
             BackendEvent::Mcp(event) => self.on_mcp_event(event),
+            BackendEvent::Reviewed {
+                id,
+                call_id,
+                result,
+            } => self.on_reviewed(id, &call_id, result),
         }
     }
 
@@ -273,10 +279,11 @@ impl AgentApp {
             Action::ApproveTool(call_id) => self.approve_tool(&call_id),
             Action::DenyTool(call_id) => self.deny_tool(&call_id),
             Action::AskBypassPermissions => self.confirm_bypass = true,
-            Action::SetBypassPermissions(on) => {
+            Action::SetPermissionMode(mode) => {
                 self.confirm_bypass = false;
-                self.set_bypass_permissions(on);
+                self.set_permission_mode(mode);
             }
+            Action::SetClassifierModel(slug) => self.settings.classifier_model = slug,
             Action::CancelBypassPermissions => self.confirm_bypass = false,
             Action::Prefill(text) => {
                 self.composer.text = text;
@@ -448,7 +455,7 @@ impl AgentApp {
                     ready: self.current_model().is_some(),
                     models: &self.models,
                     settings: &self.settings,
-                    bypass_permissions: self.bypass_permissions,
+                    permission_mode: self.permission_mode,
                     hint: self.hint.visible(self.current.as_deref()),
                     messages: self
                         .current

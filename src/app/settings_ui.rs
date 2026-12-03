@@ -209,7 +209,11 @@ impl AgentApp {
             .map_or(0, |reply| {
                 reply
                     .tools()
-                    .filter(|run| matches!(run.state, ToolState::Pending | ToolState::Asking))
+                    // Calls Auto mode is still checking may run on their own.
+                    .filter(|run| {
+                        matches!(run.state, ToolState::Pending | ToolState::Asking)
+                            && !run.auto_check.checking()
+                    })
                     .count()
             });
         Attention { streaming, pending }

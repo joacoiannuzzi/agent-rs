@@ -1,3 +1,5 @@
+mod auto_mode;
+
 use std::path::Path;
 
 use eframe::egui::{self, Align, CornerRadius, Layout, Margin, RichText, Sense, Theme, pos2, vec2};
@@ -266,6 +268,9 @@ fn chats(ui: &mut egui::Ui, props: &SettingsProps<'_>, actions: &mut Vec<Action>
         "After a reply, shows a likely next message in the empty message box. \
          Press Tab to use it.",
     );
+    ui.add_space(14.0);
+
+    auto_mode::show(ui, props, actions);
     ui.add_space(14.0);
 
     heading(ui, "Import and export");

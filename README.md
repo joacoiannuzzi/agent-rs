@@ -90,9 +90,15 @@ src/
     frontmatter.rs   forgiving SKILL.md frontmatter reader
     tool.rs          load_skill: a skill's instructions and files, no approval
     prompt.rs        skills list for the model, /name commands
+  permissions/
+    mod.rs           permission modes (Ask, Auto, Bypass), calls to check
+    lex.rs           small shell lexer for the rules
+    rules.rs         Auto mode's local rules: read-only commands, risky patterns
+    classifier.rs    Auto mode's model check: prompt, model choice, answer parsing
   app/
     mod.rs           AgentApp: state, events, actions
     agent.rs         agent loop: model rounds, tool approval, results
+    agent/auto.rs    Auto mode in the loop: rules, classifier requests, results
     mcp.rs           MCP events, reloading, the config file
     settings_ui.rs   settings window, text size, export/import, notifications
     context.rs       token usage, context meter, compaction
@@ -120,10 +126,12 @@ for its own approval, and the next round starts once all of them have a result.
 Each command shows up in the chat with **Run** and **Deny** buttons; nothing runs until you
 click Run. ⌘Enter (Ctrl+Enter) runs, and Escape denies, the first command waiting.
 **Always allow** runs a command and, for the rest of that chat, runs the exact same command
-in the same folder without asking (patches always ask). The **Ask before commands** button in the header turns on bypass mode after a
-confirmation: commands then run as soon as the model asks, are marked *auto-approved*, and
-the model is told approval is off. Bypass lasts until you turn it off or quit; it is never
-saved. Commands run in your login shell (`$SHELL -lc`), from the chat's folder unless
+in the same folder without asking (patches always ask). The approval menu next to the
+message box (**Ask before commands**) switches to Auto or Bypass mode; Bypass asks for a
+confirmation first. In Bypass mode, commands run as soon as the model asks, are marked
+*auto-approved*, and the model is told approval is off. The mode lasts until you change it
+or quit; it is never saved, so every launch starts by asking. See
+[Auto mode](#auto-mode) for the middle ground. Commands run in your login shell (`$SHELL -lc`), from the chat's folder unless
 the model picks another `workdir`, with no stdin and a 120-second timeout (the model may ask
 for up to 10 minutes). Their output shows in the chat as it arrives. The model sees up to 16 KB of output; longer output keeps its start
 and end. A turn stops after 50 rounds of tool calls. **Stop** ends the turn and kills any
@@ -141,6 +149,7 @@ When the model needs a decision it calls `ask_user`: the reply pauses on a card 
 button per option (and an *Other…* field if the model allows it). Click an option, press
 1–4 while the message box is empty, or send a message to answer in your own words. Stopping
 the reply leaves the question unanswered.
+
 ## MCP servers
 
 Connect [MCP](https://modelcontextprotocol.io) servers in
@@ -173,6 +182,32 @@ tool with any arguments for the rest of the chat. Tools the server marks read-on
 (`readOnlyHint`) run without asking, and in bypass mode every call runs at once. The model
 sees the text the tool returns (other content is described in a note), up to 32 KB; a call
 may take up to 5 minutes.
+
+## Auto mode
+
+In Auto mode (**Auto-approve safe commands** in the approval menu), each command or patch
+that would wait for you is checked first:
+
+1. **Read-only commands run at once**, with no model call: `ls`, `cat`, `head`, `grep`,
+   `rg`, `find`, `wc`, `diff`, `pwd` and other inspection tools (without options that
+   write files or run commands, like `find -exec` or `sort -o`), and read-only git
+   (`status`, `diff`, `log`, `show`, `blame`, listing branches…). Every part of the line
+   must read: no `$(…)`, no `VAR=value`, no redirects except to `/dev/null`. Build and test
+   commands (`cargo test`, `npm test`, `make`) run project code, so they are not on this list.
+2. **Clearly risky calls always ask**: `sudo`; disk, system and account tools; recursive
+   `rm` of a broad path (home, `/`, the chat folder itself, `*`) or of a path it can't work
+   out; deleting or writing outside the chat folder (temporary folders aside); recursive
+   `chmod`/`chown`; `curl … | sh`; `git push --force`, `reset --hard`, `clean -f`,
+   `branch -D` and the like; and anything naming credentials (`~/.ssh`, `.env`, `.aws`,
+   keys, session files).
+3. **Everything else goes to a fast model** (Settings → Chats → Auto mode; by default the
+   first "mini" model offered, else the current one) at its lowest effort, with the call,
+   its folder and your last two messages. It answers allow or ask with a short reason.
+   Errors, unclear answers and checks that take over 10 seconds ask.
+
+Allowed calls run marked *auto-approved*, with the reason on the card; the rest wait for
+you with the reason shown. Checks count against your ChatGPT plan's usage like chat
+messages. The model is told that some calls run without you seeing them first.
 
 ## Folders
 
@@ -233,7 +268,7 @@ message** in Settings → Chats.
 ## Settings
 
 **Settings** (⌘, / Ctrl+, or the account menu) has the theme, text size (80% to 150%; also
-⌘= / ⌘- / ⌘0), the model and reasoning effort, next-message suggestions, notifications, a list of keyboard shortcuts,
+⌘= / ⌘- / ⌘0), the model and reasoning effort, next-message suggestions, the Auto mode model, notifications, a list of keyboard shortcuts,
 and where chats are saved. With notifications on, a reply that finishes or a command that
 needs approval while the window is in the background shows a system notification and asks
 for attention in the Dock or taskbar.

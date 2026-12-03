@@ -10,7 +10,7 @@ mod sse;
 mod title;
 mod usage;
 
-pub use client::{ApiError, ChatRequest, CodexClient};
+pub use client::{ApiError, ChatRequest, CodexClient, SideRequest};
 pub use compact::{CompactRequest, transcript};
 pub use hint::{HintRequest, hint_transcript};
 pub use input::{conversation_input, message_input};

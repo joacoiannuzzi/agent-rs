@@ -9,6 +9,7 @@ mod codex;
 mod conversation;
 mod fs_util;
 mod mcp;
+mod permissions;
 mod settings;
 mod skills;
 mod tools;

@@ -17,6 +17,7 @@ use crate::attachment::Attachment;
 use crate::chats::ChatId;
 use crate::codex::{ChatRequest, message_input};
 use crate::conversation::{Conversation, Status};
+use crate::permissions::PermissionMode;
 
 /// Characters of text per token, roughly, for English prose and code.
 const CHARS_PER_TOKEN: usize = 4;
@@ -597,7 +598,7 @@ struct Key {
     reported: Option<u64>,
     /// What the environment in the system prompt depends on.
     workdir: PathBuf,
-    bypass_permissions: bool,
+    permission_mode: PermissionMode,
 }
 
 /// The context panel: whether it's open, and its last analysis.
@@ -663,7 +664,7 @@ impl AgentApp {
             last_streaming: last.is_some_and(|m| m.status == Status::Streaming),
             reported: last_reported(conversation).map(|(_, tokens)| tokens),
             workdir: self.workdir_for(id),
-            bypass_permissions: self.bypass_permissions,
+            permission_mode: self.permission_mode,
         };
         let fresh = self
             .context
