@@ -51,6 +51,7 @@ src/
   main.rs            window setup
   backend.rs         tokio runtime; network tasks report to the UI over a channel
   conversation.rs    chat transcript model
+  attachment.rs      files and images attached to messages
   fs_util.rs         private atomic file writes
   settings.rs        saved preferences (model, effort; never credentials)
   auth/
@@ -80,10 +81,13 @@ src/
     settings_ui.rs   settings window, text size, export/import, notifications
     context.rs       token usage, context meter, compaction
     workspace.rs     each chat's folder, approval shortcuts
+    composer_state.rs  prompt history, attachments, Esc to stop
+    transcript.rs    edit, regenerate and branch
     action.rs        actions views emit
     state.rs         login, models, composer state
     theme.rs         colors, fonts, spacing
-    views/           login, header, sidebar, chat, composer, settings
+    views/           login, header, sidebar, chat (+ chat/: find, buttons, time),
+                     composer, attachments, context meter, settings
 ```
 
 ## Shell tool

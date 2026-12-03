@@ -259,11 +259,7 @@ impl AgentApp {
     /// unless a dialog or popup is open or another text field has focus
     /// (those use Esc themselves).
     pub(super) fn escape_stops_reply(&self, ctx: &egui::Context) -> bool {
-        if !self.is_current_streaming()
-            || self.confirm_bypass
-            || self.chat_dialog.is_some()
-            || egui::Popup::is_any_open(ctx)
-        {
+        if !self.is_current_streaming() || self.dialog_open() || egui::Popup::is_any_open(ctx) {
             return false;
         }
         let focused = ctx.memory(|m| m.focused());

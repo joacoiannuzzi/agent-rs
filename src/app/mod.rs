@@ -7,6 +7,7 @@ mod context;
 mod settings_ui;
 mod state;
 mod theme;
+mod transcript;
 mod views;
 #[cfg(target_os = "macos")]
 mod window_buttons;
@@ -62,6 +63,8 @@ pub struct AgentApp {
     settings_ui: settings_ui::SettingsUi,
     /// Compaction in progress, if any.
     context: context::ContextState,
+    /// Find bar, message being edited and scrolling in the chat view.
+    transcript: views::chat::TranscriptState,
 }
 
 impl AgentApp {
@@ -100,6 +103,7 @@ impl AgentApp {
             md_cache: CommonMarkCache::default(),
             settings_ui: settings_ui::SettingsUi::default(),
             context: context::ContextState::default(),
+            transcript: Default::default(),
         }
     }
 
@@ -283,6 +287,9 @@ impl AgentApp {
             Action::ClearAllowedCommands => self.clear_allowed_commands(),
             Action::SendWithAttachments(text, files) => self.send_with_attachments(text, files),
             Action::PickAttachments => self.pick_attachments(),
+            Action::EditMessage { index, text } => self.edit_message(index, text),
+            Action::Regenerate(index) => self.regenerate(index),
+            Action::BranchFrom(index) => self.branch_from(index),
         }
     }
 
@@ -296,6 +303,14 @@ impl AgentApp {
         if let Err(e) = self.chats.save(id) {
             self.notice = Some(e);
         }
+    }
+
+    /// A modal dialog or the settings window is open, so chat shortcuts stay off.
+    fn dialog_open(&self) -> bool {
+        self.confirm_bypass
+            || self.chat_dialog.is_some()
+            || self.settings_ui.open
+            || self.settings_ui.alert.is_some()
     }
 
     fn is_current_streaming(&self) -> bool {
@@ -420,6 +435,7 @@ impl AgentApp {
                     current,
                     conversation,
                     &mut self.md_cache,
+                    &mut self.transcript,
                 ));
                 // Messages fade out as they scroll under the composer.
                 let fade = egui::Rect::from_min_max(

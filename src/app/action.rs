@@ -73,4 +73,16 @@ pub enum Action {
     SendWithAttachments(String, Vec<crate::attachment::Attachment>),
     /// Open the file picker to attach files to the composer.
     PickAttachments,
+
+    // Transcript
+    /// Replace the user message at `index` with `text` and send it again,
+    /// dropping every message after it.
+    EditMessage {
+        index: usize,
+        text: String,
+    },
+    /// Drop the reply at this index (the last message) and send its prompt again.
+    Regenerate(usize),
+    /// Open a new chat holding a copy of the messages up to and including this index.
+    BranchFrom(usize),
 }

@@ -1,18 +1,44 @@
+//! The chat transcript: messages, their hover actions, find in chat and the
+//! jump-to-bottom button.
+
+mod buttons;
+mod find;
+mod time;
+
 use eframe::egui::text::LayoutJob;
 use eframe::egui::{
-    self, Align, Color32, CornerRadius, FontId, Layout, Margin, RichText, TextFormat,
+    self, Align, Align2, Color32, CornerRadius, FontId, Id, Key, KeyboardShortcut, Layout, Margin,
+    Modifiers, Order, Rect, RichText, Sense, Stroke, StrokeKind, TextFormat, UiBuilder, pos2, vec2,
 };
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 
+use self::buttons::{Glyph, copy_button, glyph_button};
 use super::centered_column;
 use crate::app::action::Action;
-use crate::app::{theme, workspace};
+use crate::app::theme::{self, CONTENT_WIDTH, Icon};
+use crate::app::workspace;
 use crate::conversation::{
     Conversation, Message, Part, Role, Status, ToolKind, ToolRun, ToolState, WebSearch,
 };
 use crate::tools::patch;
 
 const SUCCESS: Color32 = Color32::from_rgb(110, 170, 110);
+
+const FIND_SHORTCUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::F);
+
+/// Height of the row of actions under each message.
+const ACTION_ROW_HEIGHT: f32 = 28.0;
+
+/// Size of the action buttons.
+const ACTION_SIZE: f32 = 26.0;
+
+/// How far above the bottom the chat must be scrolled for the jump button to show.
+const JUMP_THRESHOLD: f32 = 80.0;
+
+/// Code block colors (syntect themes): neutral grays to match the dark
+/// palette, and a white background like the light one.
+const CODE_THEME_DARK: &str = "base16-eighties.dark";
+const CODE_THEME_LIGHT: &str = "InspiredGitHub";
 
 const SUGGESTIONS: [(&str, &str); 3] = [
     (
@@ -30,16 +56,107 @@ const SUGGESTIONS: [(&str, &str); 3] = [
 ];
 
 /// Ids for widgets inside one message: chat, message index, part index.
-type Key<'a> = (Option<&'a str>, usize, usize);
+type PartKey<'a> = (Option<&'a str>, usize, usize);
+
+/// Chat view state that lasts between frames.
+#[derive(Default)]
+pub struct TranscriptState {
+    /// The chat this state belongs to; switching chats resets it.
+    chat: Option<String>,
+    /// Messages in the chat last frame, to notice new ones.
+    messages: usize,
+    /// The user message being edited, if any.
+    edit: Option<Edit>,
+    find: find::Find,
+    /// Scroll to the bottom, until it gets there.
+    jump: bool,
+    /// The chat was scrolled up from the bottom last frame.
+    scrolled_up: bool,
+}
+
+impl TranscriptState {
+    /// Resets per-chat state when the chat changes, and scrolls to the bottom
+    /// when a message is sent while scrolled up (at the bottom, the scroll
+    /// area follows new messages by itself).
+    fn sync(&mut self, chat_id: Option<&str>, conversation: &Conversation) {
+        let count = conversation.messages().len();
+        if self.chat.as_deref() != chat_id {
+            self.chat = chat_id.map(str::to_owned);
+            self.edit = None;
+            self.find.reset();
+        } else if self.scrolled_up
+            && count > self.messages
+            && conversation
+                .messages()
+                .last()
+                .is_some_and(|m| m.role == Role::User || m.status == Status::Streaming)
+        {
+            self.jump = true;
+        }
+        self.messages = count;
+        let editable = |index| {
+            conversation
+                .messages()
+                .get(index)
+                .is_some_and(|m: &Message| m.role == Role::User)
+        };
+        if self.edit.as_ref().is_some_and(|e| !editable(e.index)) {
+            self.edit = None;
+        }
+    }
+}
+
+/// A user message open in the inline editor.
+struct Edit {
+    index: usize,
+    text: String,
+    /// The editor takes focus on the next frame.
+    focus: bool,
+}
+
+/// What a message needs to know about the transcript around it.
+struct MessageCtx<'a> {
+    chat_id: Option<&'a str>,
+    index: usize,
+    /// The chat's last message.
+    last: bool,
+    /// A reply is in progress in this chat.
+    busy: bool,
+    /// The find query, while finding.
+    query: Option<&'a str>,
+    /// The message holds a find match.
+    matched: bool,
+    /// The message holds the current find match.
+    current: bool,
+}
+
+/// What a click in a message's action row asks for.
+enum RowClick {
+    Edit,
+    Regenerate,
+    Branch,
+}
 
 pub fn show(
     ui: &mut egui::Ui,
     chat_id: Option<&str>,
     conversation: &Conversation,
     cache: &mut CommonMarkCache,
+    state: &mut TranscriptState,
 ) -> Option<Action> {
+    state.sync(chat_id, conversation);
+    if ui.input_mut(|i| i.consume_shortcut(&FIND_SHORTCUT)) {
+        state.find.open();
+    }
+    let area = ui.available_rect_before_wrap();
+    let matches = state.find.matches(conversation);
+    find::bar(ui, &mut state.find, matches.len(), find_anchor(area));
+    let current = state.find.current_message(&matches);
+    let query = state.find.active_query().map(str::to_owned);
+    let busy = conversation.is_streaming();
+
     let mut action = None;
-    egui::ScrollArea::vertical()
+    let output = egui::ScrollArea::vertical()
         .id_salt(("chat", chat_id))
         .auto_shrink(false)
         .stick_to_bottom(true)
@@ -53,22 +170,274 @@ pub fn show(
                 if conversation.is_empty() {
                     action = empty_state(ui);
                 }
+                let count = conversation.messages().len();
                 for (index, message) in conversation.messages().iter().enumerate() {
-                    match message.role {
-                        Role::User => user_message(ui, message),
-                        Role::Assistant => {
-                            if let Some(a) = assistant_message(ui, (chat_id, index), message, cache)
-                            {
-                                action = Some(a);
-                            }
-                        }
+                    let ctx = MessageCtx {
+                        chat_id,
+                        index,
+                        last: index + 1 == count,
+                        busy,
+                        query: query.as_deref(),
+                        matched: matches.binary_search(&index).is_ok(),
+                        current: current == Some(index),
+                    };
+                    if let Some(a) = message_block(ui, message, &ctx, cache, state) {
+                        action = Some(a);
                     }
                     super::context_meter::after_message(ui, conversation, index);
-                    ui.add_space(18.0);
+                    ui.add_space(6.0);
+                }
+            });
+            // Asked again each frame: the reply can grow while the scroll animates.
+            if state.jump {
+                ui.scroll_to_cursor(Some(Align::BOTTOM));
+            }
+        });
+    let below = distance_to_bottom(&output);
+    state.scrolled_up = below >= 1.0;
+    if below < 1.0 {
+        // At the bottom, the scroll area sticks to it again by itself.
+        state.jump = false;
+    }
+    if !state.jump && below >= JUMP_THRESHOLD {
+        jump_button(ui, &output, state);
+    }
+    action
+}
+
+/// How far the chat is scrolled above its bottom, in points.
+fn distance_to_bottom(output: &egui::scroll_area::ScrollAreaOutput<()>) -> f32 {
+    let max_offset = output.content_size.y - output.inner_rect.height();
+    max_offset - output.state.clamped_offset().y
+}
+
+/// Where the find bar's top right corner goes: the top right of the message column.
+fn find_anchor(area: Rect) -> egui::Pos2 {
+    let width = area.width().min(CONTENT_WIDTH);
+    pos2(area.center().x + width / 2.0, area.top() + 10.0)
+}
+
+/// A round button over the bottom of the chat, shown while it is scrolled up,
+/// that scrolls back down (sticking to the bottom again) when clicked.
+fn jump_button(
+    ui: &egui::Ui,
+    output: &egui::scroll_area::ScrollAreaOutput<()>,
+    state: &mut TranscriptState,
+) {
+    let size = 34.0;
+    let anchor = pos2(
+        output.inner_rect.center().x,
+        output.inner_rect.bottom() - 14.0,
+    );
+    egui::Area::new(Id::unique("chat-jump-to-bottom"))
+        .order(Order::Middle)
+        .fixed_pos(anchor)
+        .pivot(Align2::CENTER_BOTTOM)
+        .show(ui.ctx(), |ui| {
+            let (rect, response) = ui.allocate_exact_size(vec2(size, size), Sense::click());
+            let p = theme::palette(ui.visuals());
+            let painter = ui.painter();
+            let shadow = ui.visuals().popup_shadow.as_shape(rect, size / 2.0);
+            painter.add(shadow);
+            let fill = if response.hovered() {
+                p.row_hover
+            } else {
+                p.surface
+            };
+            painter.circle(rect.center(), size / 2.0, fill, theme::border(ui.visuals()));
+            let color = if response.hovered() { p.strong } else { p.text };
+            buttons::paint(ui, Glyph::ArrowDown, rect.center(), 16.0, color);
+            if response
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text("Scroll to bottom")
+                .clicked()
+            {
+                state.jump = true;
+                ui.ctx().request_repaint();
+            }
+        });
+}
+
+/// One message with its find highlight and action row, or the inline editor
+/// for a user message being edited.
+fn message_block(
+    ui: &mut egui::Ui,
+    message: &Message,
+    ctx: &MessageCtx<'_>,
+    cache: &mut CommonMarkCache,
+    state: &mut TranscriptState,
+) -> Option<Action> {
+    let top = ui.cursor().top();
+    if let Some(edit) = state.edit.as_mut().filter(|e| e.index == ctx.index) {
+        match edit_box(ui, edit, ctx) {
+            Some(EditOutcome::Cancel) => state.edit = None,
+            Some(EditOutcome::Send(text)) => {
+                state.edit = None;
+                state.jump = true;
+                return Some(Action::EditMessage {
+                    index: ctx.index,
+                    text,
+                });
+            }
+            None => {}
+        }
+        ui.add_space(ACTION_ROW_HEIGHT);
+        return None;
+    }
+
+    let (content, mut action) = match message.role {
+        Role::User => (user_message(ui, message, ctx.query), None),
+        Role::Assistant => assistant_message(ui, message, ctx, cache),
+    };
+    if ctx.matched {
+        let stroke = if ctx.current {
+            Stroke::new(1.5, theme::ACCENT)
+        } else {
+            Stroke::new(1.0, theme::muted(ui.visuals()))
+        };
+        ui.painter().rect_stroke(
+            content.expand(6.0),
+            CornerRadius::same(14),
+            stroke,
+            StrokeKind::Outside,
+        );
+    }
+    if ctx.current && std::mem::take(&mut state.find.scroll) {
+        ui.scroll_to_rect(content, Some(Align::Center));
+    }
+
+    match action_row(ui, message, ctx, top) {
+        Some(RowClick::Edit) => {
+            state.edit = Some(Edit {
+                index: ctx.index,
+                text: message.text(),
+                focus: true,
+            });
+        }
+        Some(RowClick::Regenerate) => {
+            state.jump = true;
+            action = Some(Action::Regenerate(ctx.index));
+        }
+        Some(RowClick::Branch) => action = Some(Action::BranchFrom(ctx.index)),
+        None => {}
+    }
+    action
+}
+
+/// Copy, edit, regenerate and branch buttons with the message's time. Shown
+/// while the pointer is over the message (always under the last reply); the
+/// row keeps its space either way, so nothing moves.
+fn action_row(
+    ui: &mut egui::Ui,
+    message: &Message,
+    ctx: &MessageCtx<'_>,
+    top: f32,
+) -> Option<RowClick> {
+    let row = Rect::from_min_size(
+        ui.cursor().min,
+        vec2(ui.available_width(), ACTION_ROW_HEIGHT),
+    );
+    let block = Rect::from_min_max(pos2(row.left(), top), row.max);
+    let is_user = message.role == Role::User;
+    let pinned = ctx.last && !is_user;
+    let visible =
+        message.status != Status::Streaming && (pinned || ui.rect_contains_pointer(block));
+    let mut click = None;
+    if visible {
+        let layout = if is_user {
+            Layout::right_to_left(Align::Center)
+        } else {
+            Layout::left_to_right(Align::Center)
+        };
+        let mut row_ui = ui.new_child(UiBuilder::new().max_rect(row).layout(layout));
+        let ui = &mut row_ui;
+        ui.spacing_mut().item_spacing.x = 2.0;
+        let copy_id = Id::unique(("copy-message", ctx.chat_id, ctx.index));
+        let text = || message.text();
+        if is_user {
+            if !ctx.busy
+                && glyph_button(ui, Glyph::Icon(Icon::Pencil), ACTION_SIZE, "Edit").clicked()
+            {
+                click = Some(RowClick::Edit);
+            }
+            copy_button(ui, copy_id, ACTION_SIZE, text);
+        } else {
+            copy_button(ui, copy_id, ACTION_SIZE, text);
+            if ctx.last
+                && !ctx.busy
+                && glyph_button(ui, Glyph::Retry, ACTION_SIZE, "Regenerate").clicked()
+            {
+                click = Some(RowClick::Regenerate);
+            }
+            if glyph_button(ui, Glyph::Branch, ACTION_SIZE, "Branch from here").clicked() {
+                click = Some(RowClick::Branch);
+            }
+        }
+        let when = time::short(message.created_at);
+        if !when.is_empty() {
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(when)
+                    .small()
+                    .color(theme::muted(ui.visuals())),
+            )
+            .on_hover_text(time::long(message.created_at));
+        }
+    }
+    ui.advance_cursor_after_rect(row);
+    click
+}
+
+/// What the user did in the inline editor.
+enum EditOutcome {
+    Cancel,
+    Send(String),
+}
+
+/// A user message open for editing: Enter or Send resends it, Escape or
+/// Cancel puts it back.
+fn edit_box(ui: &mut egui::Ui, edit: &mut Edit, ctx: &MessageCtx<'_>) -> Option<EditOutcome> {
+    let id = Id::unique(("edit-message", ctx.chat_id, ctx.index));
+    let focused = ui.memory(|m| m.has_focus(id));
+    // `consume_key` ignores an extra Shift, so Shift+Enter is ruled out first.
+    let (enter, escape) = if focused {
+        ui.input_mut(|i| {
+            let enter = !i.modifiers.shift && i.consume_key(Modifiers::NONE, Key::Enter);
+            (enter, i.consume_key(Modifiers::NONE, Key::Escape))
+        })
+    } else {
+        (false, false)
+    };
+    let can_send = !ctx.busy && !edit.text.trim().is_empty();
+    let mut outcome = None;
+    egui::Frame::new()
+        .fill(theme::user_bubble(ui.visuals()))
+        .corner_radius(CornerRadius::same(18))
+        .inner_margin(Margin::symmetric(16, 11))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let response = ui.add(
+                egui::TextEdit::multiline(&mut edit.text)
+                    .id(id)
+                    .frame(egui::Frame::NONE)
+                    .desired_rows(2)
+                    .desired_width(f32::INFINITY),
+            );
+            if std::mem::take(&mut edit.focus) {
+                response.request_focus();
+            }
+            ui.add_space(4.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let send = ui.add_enabled(can_send, theme::primary_button(ui, "Send"));
+                if can_send && (send.clicked() || enter) {
+                    outcome = Some(EditOutcome::Send(edit.text.clone()));
+                }
+                if ui.button("Cancel").clicked() || escape {
+                    outcome = Some(EditOutcome::Cancel);
                 }
             });
         });
-    action
+    outcome
 }
 
 fn empty_state(ui: &mut egui::Ui) -> Option<Action> {
@@ -95,8 +464,11 @@ fn empty_state(ui: &mut egui::Ui) -> Option<Action> {
     action
 }
 
-fn user_message(ui: &mut egui::Ui, message: &Message) {
+/// A user message in its bubble, with find matches marked. Returns the bubble's rect.
+fn user_message(ui: &mut egui::Ui, message: &Message, query: Option<&str>) -> Rect {
     let max_width = ui.available_width() * 0.8;
+    let text = message.text();
+    let ranges = query.map_or_else(Vec::new, |q| find::match_ranges(&text, q));
     ui.with_layout(Layout::top_down(Align::Max), |ui| {
         egui::Frame::new()
             .fill(theme::user_bubble(ui.visuals()))
@@ -106,16 +478,35 @@ fn user_message(ui: &mut egui::Ui, message: &Message) {
                 ui.set_max_width(max_width);
                 ui.with_layout(Layout::top_down(Align::Min), |ui| {
                     super::attachments::message_chips(ui, &message.attachments);
-                    ui.add(egui::Label::new(message.text()).selectable(true).wrap());
+                    let label = if ranges.is_empty() {
+                        egui::Label::new(text)
+                    } else {
+                        egui::Label::new(find::highlighted(ui, &text, &ranges))
+                    };
+                    ui.add(label.selectable(true).wrap());
                 });
-            });
-    });
+            })
+            .response
+            .rect
+    })
+    .inner
 }
 
+/// A reply: its parts, then how it ended. Returns the rect it covers.
 fn assistant_message(
     ui: &mut egui::Ui,
-    (chat_id, index): (Option<&str>, usize),
     message: &Message,
+    ctx: &MessageCtx<'_>,
+    cache: &mut CommonMarkCache,
+) -> (Rect, Option<Action>) {
+    let response = ui.vertical(|ui| assistant_parts(ui, message, ctx, cache));
+    (response.response.rect, response.inner)
+}
+
+fn assistant_parts(
+    ui: &mut egui::Ui,
+    message: &Message,
+    ctx: &MessageCtx<'_>,
     cache: &mut CommonMarkCache,
 ) -> Option<Action> {
     let mut action = None;
@@ -127,7 +518,7 @@ fn assistant_message(
     let first_pending = first_pending.map(|run| run.call_id.as_str());
 
     for (part_index, part) in message.parts.iter().enumerate() {
-        let key = (chat_id, index, part_index);
+        let key = (ctx.chat_id, ctx.index, part_index);
         match part {
             Part::Reasoning(text) => {
                 let title = if streaming && part_index == last {
@@ -143,7 +534,10 @@ fn assistant_message(
                     });
             }
             Part::Text(text) => {
-                CommonMarkViewer::new().show(ui, cache, text);
+                CommonMarkViewer::new()
+                    .syntax_theme_dark(CODE_THEME_DARK)
+                    .syntax_theme_light(CODE_THEME_LIGHT)
+                    .show(ui, cache, text);
             }
             Part::Tool(run) => {
                 let shortcuts = first_pending == Some(run.call_id.as_str());
@@ -177,6 +571,9 @@ fn assistant_message(
                 .inner_margin(Margin::symmetric(12, 8))
                 .show(ui, |ui| {
                     ui.label(RichText::new(error).color(ui.visuals().error_fg_color));
+                    if ctx.last && ui.button("Retry").clicked() {
+                        action = Some(Action::Regenerate(ctx.index));
+                    }
                 });
         }
         Status::Stopped => {
@@ -224,7 +621,12 @@ fn web_search_row(ui: &mut egui::Ui, search: &WebSearch, streaming: bool) {
 
 /// A command or patch the model wants to run, with its approval buttons or its result.
 /// `shortcuts` shows the approval shortcuts on its buttons.
-fn tool_card(ui: &mut egui::Ui, key: Key<'_>, run: &ToolRun, shortcuts: bool) -> Option<Action> {
+fn tool_card(
+    ui: &mut egui::Ui,
+    key: PartKey<'_>,
+    run: &ToolRun,
+    shortcuts: bool,
+) -> Option<Action> {
     let mut action = None;
     let visuals = ui.visuals().clone();
     let muted = theme::muted(&visuals);
@@ -364,7 +766,7 @@ fn tool_card(ui: &mut egui::Ui, key: Key<'_>, run: &ToolRun, shortcuts: bool) ->
 }
 
 /// A tool's output in a scrolling box; `follow` keeps the end in view as it grows.
-fn output_scroll(ui: &mut egui::Ui, key: Key<'_>, output: &str, follow: bool) {
+fn output_scroll(ui: &mut egui::Ui, key: PartKey<'_>, output: &str, follow: bool) {
     egui::ScrollArea::vertical()
         .id_salt(("tool-output-scroll", key))
         .max_height(260.0)
@@ -423,7 +825,7 @@ fn state_badge(ui: &mut egui::Ui, run: &ToolRun) {
 }
 
 /// The files a patch touches and its diff, open while it waits for approval.
-fn patch_body(ui: &mut egui::Ui, key: Key<'_>, run: &ToolRun) {
+fn patch_body(ui: &mut egui::Ui, key: PartKey<'_>, run: &ToolRun) {
     let muted = theme::muted(ui.visuals());
     match patch::parse(&run.command) {
         Ok(hunks) => {

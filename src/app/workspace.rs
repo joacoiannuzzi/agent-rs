@@ -11,10 +11,6 @@ use crate::conversation::ToolState;
 /// Approves the first tool call waiting for approval in the open chat.
 const APPROVE_SHORTCUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Enter);
 
-/// The composer's text field (see `views::composer`). Escape denies a call
-/// only while it, or nothing, has keyboard focus.
-const COMPOSER_INPUT: &str = "composer_input";
-
 /// The approve shortcut, as shown on the approve button.
 pub fn approve_hint() -> &'static str {
     if cfg!(target_os = "macos") {
@@ -121,7 +117,7 @@ impl AgentApp {
     /// Cmd/Ctrl+Enter approves, and Escape denies, the first call waiting for
     /// approval in the open chat, unless a dialog is open.
     pub(super) fn approval_shortcut(&self, ctx: &egui::Context) -> Option<Action> {
-        if self.confirm_bypass || self.chat_dialog.is_some() || !self.is_current_streaming() {
+        if self.dialog_open() || !self.is_current_streaming() {
             return None;
         }
         let call_id = self.first_pending_tool()?;
@@ -129,7 +125,7 @@ impl AgentApp {
             return Some(Action::ApproveTool(call_id));
         }
         // Escape also closes menus and clears the chat search; leave it to them.
-        let composer = egui::Id::unique(COMPOSER_INPUT);
+        let composer = super::views::composer::input_id();
         let typing_elsewhere = ctx.memory(|m| m.focused().is_some_and(|id| id != composer));
         let escape = !typing_elsewhere
             && !egui::Popup::is_any_open(ctx)
