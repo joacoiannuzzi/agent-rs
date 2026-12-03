@@ -53,6 +53,8 @@ pub struct AgentApp {
     confirm_bypass: bool,
     /// The open rename or delete dialog, if any.
     chat_dialog: Option<ChatDialog>,
+    /// The attachment shown in the preview window, if open.
+    preview: Option<Box<crate::attachment::Attachment>>,
     search: Search,
     /// Shown in place of a chat that doesn't exist yet.
     blank: Conversation,
@@ -91,6 +93,7 @@ impl AgentApp {
             bypass_permissions: false,
             confirm_bypass: false,
             chat_dialog: None,
+            preview: None,
             search: Search::default(),
             workdir: dirs::home_dir().unwrap_or_else(|| PathBuf::from(".")),
             new_chat_workdir: None,
@@ -229,6 +232,8 @@ impl AgentApp {
                 }
             }
             Action::CloseChatDialog => self.chat_dialog = None,
+            Action::OpenPreview(attachment) => self.preview = Some(attachment),
+            Action::ClosePreview => self.preview = None,
             Action::FocusSearch => {
                 self.settings.sidebar_open = true;
                 self.search.focus = true;
@@ -309,6 +314,7 @@ impl AgentApp {
     fn dialog_open(&self) -> bool {
         self.confirm_bypass
             || self.chat_dialog.is_some()
+            || self.preview.is_some()
             || self.settings_ui.open
             || self.settings_ui.alert.is_some()
     }
@@ -477,6 +483,12 @@ impl eframe::App for AgentApp {
                 }
                 if let Some(dialog) = &mut self.chat_dialog {
                     actions.extend(views::chat_dialog::show(ui.ctx(), dialog));
+                }
+                if let Some(attachment) = &self.preview
+                    && views::preview::show(ui.ctx(), attachment)
+                {
+                    views::preview::forget_full_size(ui.ctx());
+                    actions.push(Action::ClosePreview);
                 }
                 actions
             }

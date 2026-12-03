@@ -3,8 +3,9 @@ use std::sync::Arc;
 
 use eframe::egui::{self, CornerRadius, Margin, RichText, vec2};
 
+use super::attachments::{self, ChipClick};
+use super::centered_column;
 use super::sidebar::title_case;
-use super::{attachments, centered_column};
 use crate::app::action::Action;
 use crate::app::state::{Composer, ModelsState};
 use crate::app::theme::{self, Icon};
@@ -53,10 +54,18 @@ pub fn show(
             .corner_radius(CornerRadius::same(16))
             .inner_margin(Margin::same(8))
             .show(ui, |ui| {
-                if !composer.attachments.is_empty()
-                    && let Some(index) = attachments::composer_chips(ui, &mut composer.attachments)
-                {
-                    composer.attachments.remove(index);
+                if !composer.attachments.is_empty() {
+                    match attachments::composer_chips(ui, &mut composer.attachments) {
+                        Some(ChipClick::Remove(index)) => {
+                            composer.attachments.remove(index);
+                        }
+                        Some(ChipClick::Open(index)) => {
+                            if let Some(attachment) = composer.attachments[index].attachment() {
+                                action = Some(Action::OpenPreview(Box::new(attachment.clone())));
+                            }
+                        }
+                        None => {}
+                    }
                 }
                 ui.horizontal(|ui| {
                     let button_size = 32.0;

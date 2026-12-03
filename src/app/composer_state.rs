@@ -104,6 +104,14 @@ pub enum Thumbnail {
 }
 
 impl PendingAttachment {
+    /// The attachment, unless it failed to load.
+    pub fn attachment(&self) -> Option<&Attachment> {
+        match self {
+            Self::Ready { attachment, .. } => Some(attachment),
+            Self::Failed { .. } => None,
+        }
+    }
+
     fn new(name: String, result: Result<Attachment, String>) -> Self {
         match result {
             Ok(attachment) => {
@@ -123,15 +131,7 @@ impl PendingAttachment {
 
 /// A small preview of encoded image bytes, if they decode.
 fn thumbnail(bytes: &[u8]) -> Option<egui::ColorImage> {
-    let image = image::load_from_memory(bytes).ok()?;
-    let small = image
-        .thumbnail(THUMBNAIL_PIXELS, THUMBNAIL_PIXELS)
-        .to_rgba8();
-    let size = [small.width() as usize, small.height() as usize];
-    Some(egui::ColorImage::from_rgba_unmultiplied(
-        size,
-        small.as_raw(),
-    ))
+    super::views::preview::decode_image(bytes, THUMBNAIL_PIXELS)
 }
 
 impl Composer {

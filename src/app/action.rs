@@ -73,6 +73,9 @@ pub enum Action {
     SendWithAttachments(String, Vec<crate::attachment::Attachment>),
     /// Open the file picker to attach files to the composer.
     PickAttachments,
+    /// Show an attachment at full size, from the composer or a message.
+    OpenPreview(Box<crate::attachment::Attachment>),
+    ClosePreview,
 
     // Transcript
     /// Replace the user message at `index` with `text` and send it again,

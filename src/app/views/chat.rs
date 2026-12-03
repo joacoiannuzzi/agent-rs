@@ -292,7 +292,7 @@ fn message_block(
     }
 
     let (content, mut action) = match message.role {
-        Role::User => (user_message(ui, message, ctx.query), None),
+        Role::User => user_message(ui, message, ctx.query),
         Role::Assistant => assistant_message(ui, message, ctx, cache),
     };
     if ctx.matched {
@@ -473,47 +473,62 @@ fn empty_state(ui: &mut egui::Ui) -> Option<Action> {
     action
 }
 
-/// A user message in its bubble, with find matches marked. Returns the bubble's rect.
-fn user_message(ui: &mut egui::Ui, message: &Message, query: Option<&str>) -> Rect {
+/// A user message: previews of its attachments, then its text in a bubble,
+/// with find matches marked. Returns the rect they cover, and the attachment
+/// to preview if one was clicked.
+fn user_message(
+    ui: &mut egui::Ui,
+    message: &Message,
+    query: Option<&str>,
+) -> (Rect, Option<Action>) {
     let max_width = ui.available_width() * 0.8;
     let text = message.text();
     let ranges = query.map_or_else(Vec::new, |q| find::match_ranges(&text, q));
-    // The bubble hugs its widest line. Its content is left-aligned inside a
+    // The bubble hugs its text. Its content is left-aligned inside a
     // right-aligned bubble, so the width has to be known before laying it out.
-    let measure = |ui: &egui::Ui, line: String| {
-        egui::WidgetText::from(line)
-            .into_galley(ui, Some(TextWrapMode::Wrap), max_width, TextStyle::Body)
-            .size()
-            .x
-    };
-    let width = message
-        .attachments
-        .iter()
-        .map(|a| measure(ui, super::attachments::chip_label(a)))
-        .fold(measure(ui, text.clone()), f32::max)
+    let width = egui::WidgetText::from(text.clone())
+        .into_galley(ui, Some(TextWrapMode::Wrap), max_width, TextStyle::Body)
+        .size()
+        .x
         .ceil()
         .min(max_width);
-    ui.with_layout(Layout::top_down(Align::Max), |ui| {
-        egui::Frame::new()
-            .fill(theme::user_bubble(ui.visuals()))
-            .corner_radius(CornerRadius::same(18))
-            .inner_margin(Margin::symmetric(16, 11))
-            .show(ui, |ui| {
-                ui.set_width(width);
-                ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                    super::attachments::message_chips(ui, &message.attachments);
-                    let label = if ranges.is_empty() {
-                        egui::Label::new(text)
-                    } else {
-                        egui::Label::new(find::highlighted(ui, &text, &ranges))
-                    };
-                    ui.add(label.selectable(true).wrap());
+    let response = ui.with_layout(Layout::top_down(Align::Max), |ui| {
+        let top = ui.cursor().min;
+        let mut action = None;
+        if !message.attachments.is_empty() {
+            ui.set_max_width(max_width);
+            if let Some(attachment) = super::attachments::message_previews(ui, &message.attachments)
+            {
+                action = Some(Action::OpenPreview(Box::new(attachment.clone())));
+            }
+            if !text.is_empty() {
+                ui.add_space(6.0);
+            }
+        }
+        if !text.is_empty() {
+            egui::Frame::new()
+                .fill(theme::user_bubble(ui.visuals()))
+                .corner_radius(CornerRadius::same(18))
+                .inner_margin(Margin::symmetric(16, 11))
+                .show(ui, |ui| {
+                    ui.set_width(width);
+                    ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                        let label = if ranges.is_empty() {
+                            egui::Label::new(text)
+                        } else {
+                            egui::Label::new(find::highlighted(ui, &text, &ranges))
+                        };
+                        ui.add(label.selectable(true).wrap());
+                    });
                 });
-            })
-            .response
-            .rect
-    })
-    .inner
+        }
+        (top, action)
+    });
+    let (top, action) = response.inner;
+    let mut rect = response.response.rect;
+    // Only the content, not the full width the layout spans.
+    rect.min.y = rect.min.y.max(top.y);
+    (rect, action)
 }
 
 /// A reply: its parts, then how it ended. Returns the rect it covers.
