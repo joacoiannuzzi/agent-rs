@@ -75,11 +75,22 @@ scripts/bundle-macos.sh --native  # this Mac's architecture only, quicker
 The universal build needs both Rust targets:
 `rustup target add aarch64-apple-darwin x86_64-apple-darwin`.
 
+The app icon is drawn in `assets/icon.svg`. After changing it, run
+`scripts/make-icon.sh` (it needs `rsvg-convert`, from `brew install librsvg`) to render
+`assets/icon.icns`, which the bundle uses, and `assets/icon.png`, the window icon on Linux
+and Windows; both are checked in so builds need no SVG renderer.
+
 ## Layout
 
 ```
+assets/
+  icon.svg           the app icon; icon.icns and icon.png are rendered from it
+scripts/
+  check.sh           fmt, clippy and tests, as the pre-commit hook and CI run them
+  bundle-macos.sh    builds target/bundle/agent-rs.app
+  make-icon.sh       renders assets/icon.svg to icon.icns and icon.png
 src/
-  main.rs            logging and the panic hook, window setup
+  main.rs            logging and the panic hook, window setup and icon
   backend.rs         tokio runtime; network tasks report to the UI over a channel
   conversation.rs    chat transcript model
   attachment.rs      files and images attached to messages

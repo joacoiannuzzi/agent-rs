@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- agent-rs app icon: a chat bubble holding a shell prompt, on a dark
+       macOS-style rounded square. Rendered by scripts/make-icon.sh. -->
+  <defs>
+    <linearGradient id="body" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#34312e"/>
+      <stop offset="1" stop-color="#1b1a19"/>
+    </linearGradient>
+    <linearGradient id="bubble" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#e5896a"/>
+      <stop offset="1" stop-color="#c8603d"/>
+    </linearGradient>
+    <filter id="shadow" x="-10%" y="-10%" width="120%" height="125%">
+      <feDropShadow dx="0" dy="12" stdDeviation="14" flood-color="#000" flood-opacity="0.35"/>
+    </filter>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#body)" filter="url(#shadow)"/>
+  <rect x="101.5" y="101.5" width="821" height="821" rx="183.5" fill="none" stroke="#ffffff" stroke-opacity="0.08" stroke-width="3"/>
+  <path d="M318 262 H706 A96 96 0 0 1 802 358 V590 A96 96 0 0 1 706 686 H446 L330 778 L346 686 H318 A96 96 0 0 1 222 590 V358 A96 96 0 0 1 318 262 Z"
+        fill="url(#bubble)" stroke-linejoin="round"/>
+  <path d="M352 394 L462 474 L352 554" fill="none" stroke="#fff7f2" stroke-width="64" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M528 560 H664" fill="none" stroke="#fff7f2" stroke-width="64" stroke-linecap="round"/>
+</svg>
