@@ -102,7 +102,9 @@ impl Snapshot {
 
     /// A `-c` script that loads the snapshot, then runs `body`. Variables
     /// named in `keep`, which the caller sets for this command, keep the
-    /// caller's values over the snapshot's.
+    /// caller's values over the snapshot's. Commands only run through a
+    /// snapshot on Unix.
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub fn script(&self, keep: &[&str], body: &str) -> String {
         let keep: Vec<&str> = keep
             .iter()
@@ -135,6 +137,7 @@ impl Snapshot {
 /// loaded: zsh parses a whole `-c` script before running any of it, and the
 /// options the snapshot sets (`rc_quotes`, `interactive_comments` and the
 /// like) change how a command is read.
+#[cfg_attr(not(unix), allow(dead_code))]
 pub fn eval_line(cmd: &str) -> String {
     format!("eval {}", quote(cmd))
 }

@@ -557,7 +557,7 @@ fn activity_rows_review_files_and_jump_to_their_message() {
 fn folder_menu_reveals_changes_and_sets_the_default() {
     let mut harness = Fixture::new().harness();
     click(&mut harness, "project");
-    click(&mut harness, "Reveal in Finder");
+    click(&mut harness, crate::app::workspace::reveal_label());
     assert!(matches!(
         take(&mut harness).as_slice(),
         [Action::RevealWorkdir(p)] if p.ends_with("project")

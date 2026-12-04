@@ -1,11 +1,13 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::time::Duration;
 
 use super::capture::{
-    Parts, capture, clean_stale, export_line, keep_var, option_names, owner_pid, parse_env,
-    remove_own, render, snapshot_name,
+    Parts, keep_var, option_names, owner_pid, parse_env, remove_own, render, snapshot_name,
 };
+#[cfg(unix)]
+use super::capture::{capture, clean_stale, export_line};
 use super::*;
 
 /// Runs `script` with `sh` and returns what it prints.
@@ -252,6 +254,7 @@ fn temp_dir(name: &str) -> PathBuf {
 }
 
 /// The first of `paths` that exists.
+#[cfg(unix)]
 fn find_shell(paths: &[&str]) -> Option<String> {
     paths
         .iter()
@@ -334,6 +337,7 @@ fn assert_rc_applied(snapshot: &Snapshot, out: &str) {
 
 /// Prints what the startup files set up; aliases and functions that replace
 /// builtins must not apply.
+#[cfg(unix)]
 const CHECK: &str = "echo \"$RC_VAR\"\n\
                      rc_alias 2>/dev/null || echo no-alias\n\
                      rc_func x\n\
