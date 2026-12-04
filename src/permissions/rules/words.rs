@@ -41,7 +41,12 @@ pub(super) fn unwrap(words: &[Word]) -> (&str, &[Word]) {
             "nice" => &["-n"],
             "xargs" => &["-I", "-n", "-P", "-L", "-d", "-E", "-s", "-a", "-J", "-R"],
             "timeout" => &["-s", "-k", "--signal", "--kill-after"],
-            "nohup" | "time" | "exec" | "builtin" | "caffeinate" | "stdbuf" => &[],
+            "exec" => &["-a"],
+            // macOS `arch` runs its argument for another CPU type.
+            "arch" => &["-arch"],
+            "nohup" | "time" | "builtin" | "caffeinate" | "stdbuf" | "noglob" | "nocorrect" => &[],
+            // Shell words that start a command: `if rm …`, `then rm …`, `{ rm …; }`.
+            "{" | "!" | "if" | "then" | "else" | "elif" | "do" | "while" | "until" => &[],
             "command"
                 if !words
                     .get(i + 1)
@@ -86,6 +91,13 @@ pub(super) fn short_flag(word: &Word, flag: char) -> bool {
     word.text
         .strip_prefix('-')
         .is_some_and(|rest| !rest.starts_with('-') && rest.contains(flag))
+}
+
+/// The long option `name` (such as `--output`), with or without `=value`,
+/// or an abbreviation of it (`--out`), which GNU tools and git accept.
+pub(super) fn long_option(word: &Word, name: &str) -> bool {
+    let given = word.text.split('=').next().unwrap_or_default();
+    given.len() > 2 && given.starts_with("--") && name.starts_with(given)
 }
 
 pub(super) fn join(words: &[Word]) -> String {

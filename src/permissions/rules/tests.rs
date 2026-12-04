@@ -342,3 +342,279 @@ fn unwraps_wrappers() {
     assert_eq!(unwrap(&w).0, "command");
     assert_eq!(unwrap(&words("/bin/rm x")).0, "rm");
 }
+
+#[test]
+fn sees_commands_hidden_in_expansions() {
+    // `${…}` and `$((…))` run the commands inside them.
+    assert_classified(&[
+        "echo ${x:-$(touch PWN)}",
+        "cat ${x:-$(touch PWN)}",
+        "echo $(( $(touch PWN) 1 ))",
+        "echo \"${x:-`touch PWN`}\"",
+        "echo ${x:-${y:-$(touch PWN)}}",
+        "echo ${x:-'}'$(touch PWN)}",
+    ]);
+    assert_asks(&["echo ${x:-$(sudo rm -rf /)}", "echo $(( $(sudo id) ))"]);
+    // Any expansion could hide an option or a secret, so none runs at once.
+    assert_classified(&[
+        "echo ${HOME} ${x:-default} ${#x} ${x%%.*}",
+        "echo $((1 + 2 * 3))",
+        "echo $HOME",
+    ]);
+}
+
+#[test]
+fn reads_ansi_c_strings_and_braces_as_the_shell_does() {
+    assert_classified(&[
+        "find . $'-\\x65xec' rm -rf x ';'",
+        "find . $'-\\145xec' rm -rf x ';'",
+        "find . {-exec,} rm -rf x ';'",
+        "find . -{exec,} rm x ';'",
+        "ls {a,b}",
+        "ls {1..3}",
+    ]);
+    assert_asks(&["rm -rf {~,x}", "cat ~/.{ss,}h/i{d_rsa,}"]);
+    assert_allowed(&[
+        "printf $'a\\tb\\n'",
+        "echo '{a,b}' \"{1..3}\"",
+        "echo {} {x}",
+    ]);
+}
+
+#[test]
+fn checks_every_git_global_option() {
+    assert_classified(&[
+        "git -C . -c core.fsmonitor=\"rm -rf ~\" status",
+        "git --git-dir .git -c alias.x=!id status",
+        "git -C . --config-env=core.pager=X log",
+        "git -C . --exec-path=/tmp status",
+        "git grep -iO'rm -rf ~' x",
+        "git grep --open-files-in-pager=vi x",
+        "git grep --open x",
+        "git diff --out=/tmp/x",
+        "git diff --ext",
+    ]);
+    assert_allowed(&[
+        "git -C src status",
+        "git --no-pager log -n 5",
+        "git grep -in todo",
+    ]);
+}
+
+#[test]
+fn sees_writing_options_in_clusters_and_abbreviations() {
+    assert_classified(&[
+        "sort -uo out.txt in.txt",
+        "sort --out=out.txt in.txt",
+        "sort --compress=sh in.txt",
+        "tree -ao out.txt",
+        "tree -R -H .",
+        "date -us 10:00",
+        "date --se 10:00",
+    ]);
+    assert_allowed(&[
+        "sort -u in.txt",
+        "sort -t, -k2 in.txt",
+        "tree -a -L 2",
+        "date +%F",
+    ]);
+}
+
+#[test]
+fn finds_credentials_however_the_path_is_written() {
+    assert_asks(&[
+        "cat ~/.ss?/id_*",
+        "cat ~/.[s]sh/config",
+        "cat ~/.*/id_rsa.pub",
+        "cat ~/.config/gh//hosts.yml",
+        "cat ~/.config/./gh/hosts.yml",
+        "cd ~/.config/gh && cat hosts.yml",
+        "cd ~ && cat .ssh/config",
+    ]);
+    // Wildcards that can't reach a dot folder aren't credentials.
+    assert_allowed(&["cat src/*.rs", "ls */"]);
+}
+
+#[test]
+fn sees_commands_after_shell_keywords() {
+    assert_asks(&[
+        "if true; then sudo id; fi",
+        "{ sudo id; }",
+        "! sudo id",
+        "while true; do rm -rf ~; done",
+    ]);
+}
+
+#[test]
+fn matches_globs_like_the_shell() {
+    use super::places::glob_match;
+    assert!(glob_match(".ss?", ".ssh"));
+    assert!(glob_match(".*", ".ssh"));
+    assert!(glob_match(".[a-z]sh", ".ssh"));
+    assert!(!glob_match(".[!s]sh", ".ssh"));
+    assert!(!glob_match("*", ".ssh"), "a leading dot needs a dot");
+    assert!(glob_match(".*s*s*h*", ".ssh"));
+    assert!(!glob_match(
+        &format!(".{}x", "*".repeat(200)),
+        ".password-store"
+    ));
+}
+
+#[test]
+fn deep_nesting_goes_to_the_classifier() {
+    let deep = format!("echo {}x{}", "${y:-".repeat(5000), "}".repeat(5000));
+    assert_classified(&[&deep]);
+}
+
+#[test]
+fn sees_commands_in_redirect_targets() {
+    assert_classified(&[
+        "cat < $(touch PWN)",
+        "cat < `touch PWN`",
+        "cat < ${x:-$(touch PWN)}",
+        "cat < <(touch PWN)",
+        "cat 0<$(touch PWN)",
+        "wc -l < {a,b}",
+    ]);
+    assert_allowed(&["wc -l < src/main.rs", "ls 2>/dev/null"]);
+}
+
+fn assert_not_allowed(commands: &[&str]) {
+    for command in commands {
+        assert!(
+            !matches!(shell(command), Verdict::Allow(_)),
+            "should not run at once: {command}"
+        );
+    }
+}
+
+#[test]
+fn quoting_tricks_do_not_hide_commands() {
+    assert_not_allowed(&[
+        "echo \"${x:-'$(touch PWN)'}\"",
+        "echo $(('$(touch PWN)'))",
+        "echo $['$(touch PWN)']",
+        "echo \"$'\" $(touch PWN) \"'\"",
+        "echo a\r#$(touch PWN)",
+        "echo hi >&2PWN",
+        "echo \"${(e)x}\"",
+    ]);
+}
+
+#[test]
+fn expansions_do_not_hide_options() {
+    assert_not_allowed(&[
+        "find . ${U:--exec} touch PWN ;",
+        "git log ${U:---output=PWN}",
+        "sort ${U:--oPWN}",
+        "uniq /dev/null${PWD:+ PWN}",
+        "printf -v x hi",
+        "file -C x",
+        "test -v x",
+        "jq -n env",
+        "jq -n '$ENV'",
+        "arch -arm64 touch PWN",
+        "node --version --require ./x.js",
+        "somebin --version",
+    ]);
+    assert_asks(&[
+        "arch -arm64 sudo id",
+        "exec -a x sudo id",
+        "bash -lc 'sudo id'",
+    ]);
+}
+
+#[test]
+fn finds_disguised_and_less_known_credentials() {
+    assert_asks(&[
+        "cat ~/.[[:lower:]]ws/credentials",
+        "cat ~/.awſ/credentials",
+        "cat ~/.AWS/credentials",
+        "ls ~/.config/gh",
+        "cat ~/.config/g?/hosts.yml",
+        "cat ~/.docker/conf*",
+        "git show HEAD:.env",
+        "grep -r oauth ~/.config/gh",
+        "grep -r . ~/.codex",
+        "grep -r PRIVATE ~",
+        "rg token ~",
+        "cd ~ && grep -rn key",
+        "diff -r ~ /tmp/x",
+    ]);
+    assert_allowed(&[
+        "grep -rn TODO .",
+        "rg -n main src",
+        "grep -r x ~/project/src",
+    ]);
+}
+
+#[test]
+fn matches_posix_classes() {
+    assert!(places::glob_match(".[[:lower:]]ws", ".aws"));
+    assert!(places::glob_match("[]a]x", "]x"));
+    assert!(places::glob_match("[!b]x", "ax"));
+}
+
+#[test]
+fn globs_that_match_credentials_on_disk_ask() {
+    let home = std::env::temp_dir().join(format!("agent-rs-globs-{}", std::process::id()));
+    let project = home.join("project");
+    for dir in ["certs", "src", ".ssh"] {
+        std::fs::create_dir_all(project.join(dir)).expect("folder");
+    }
+    for file in [".env.local", "certs/server.pem", "src/main.rs"] {
+        std::fs::write(project.join(file), "x").expect("file");
+    }
+    let places = Places::new(&project, &project, Some(home.clone()));
+    let verdict = |command: &str| check_shell_in(command, &places);
+    for command in [
+        "cat .e*l",
+        "cat .en?.local",
+        "cat certs/server.pe?",
+        "cat certs/*",
+        "cat **/*.pe?",
+    ] {
+        assert!(
+            matches!(verdict(command), Verdict::Ask(_)),
+            "should always ask: {command}"
+        );
+    }
+    assert_eq!(verdict("cat src/*.rs"), Verdict::Allow(READ_ONLY.into()));
+    std::fs::remove_dir_all(&home).expect("cleanup");
+}
+
+#[test]
+fn sees_through_other_spellings_of_paths_and_options() {
+    assert_not_allowed(&[
+        "cat ~/.git-credentia(ls|ls)",
+        "cat ~/.git-credentia@(ls)",
+        "git branch -umain",
+        "git branch --edit-desc",
+        "git branch --set-u=main",
+        "git branch --unset-u",
+    ]);
+    assert_asks(&[
+        "f() { sudo id; }",
+        "cat =(sudo id)",
+        "noglob sudo id",
+        "cat ~/.ßh/github",
+        "grep --recur PRIVATE ~",
+        "grep --dir=recurse PRIVATE ~",
+        "grep --directories recurse PRIVATE ~",
+        "diff --recur ~ /empty",
+        "grep -r PRIVATE /HOME/me",
+        "grep -r PRIVATE /System/Volumes/Data/home/me",
+        "cd /HOME/me && grep -r PRIVATE .",
+        "cd project '' && grep -r PRIVATE .",
+        "cd - && grep -r PRIVATE .",
+        "git diff --no-index ~ /empty",
+        "git diff ~ /empty",
+        "cd ~ && git grep --no-index PRIVATE",
+        "git -C ~ grep --untracked PRIVATE",
+    ]);
+    assert_allowed(&[
+        "git branch -a",
+        "git branch --list 'feat*'",
+        "git diff HEAD~1 -- src",
+    ]);
+}

@@ -1,9 +1,11 @@
 //! Dangerous patterns: commands that always ask the user, without asking
 //! the model.
 
+use std::path::PathBuf;
+
 use super::lex::{self, Command, Pipeline, RedirectKind, Word};
-use super::places::{Places, credential};
-use super::words::{git_subcommand, join, positional, short_flag, unwrap};
+use super::places::Places;
+use super::words::{git_subcommand, join, long_option, positional, short_flag, unwrap};
 
 /// Shells and interpreters that run code given to them.
 const INTERPRETERS: &[&str] = &[
@@ -91,14 +93,33 @@ pub(super) fn danger(
             }
             // Later commands in a `cd dir && …` chain run in `dir`.
             if name == "cd" {
-                places.dir = match args.iter().find(|a| !a.text.starts_with('-')) {
-                    Some(dir) => places.resolve(dir).map(|r| r.path),
-                    None => places.home.clone(),
-                };
+                places.dir = cd_target(args, places);
             }
         }
     }
     None
+}
+
+/// The folder `cd` with `args` moves to, or `None` when the text doesn't
+/// show it: a glob, `cd -`, zsh's `cd +1` and two-word `cd old new`.
+fn cd_target(args: &[Word], places: &Places) -> Option<PathBuf> {
+    let mut rest = args;
+    while let Some((first, tail)) = rest.split_first() {
+        if !matches!(first.text.as_str(), "-P" | "-L" | "-e" | "-@" | "-q" | "-s") {
+            break;
+        }
+        rest = tail;
+    }
+    if rest.first().is_some_and(|a| a.text == "--") {
+        rest = &rest[1..];
+    }
+    match rest {
+        [] => places.home.clone(),
+        [dir] if !dir.text.starts_with(['-', '+']) => {
+            places.resolve(dir).filter(|r| !r.glob).map(|r| r.path)
+        }
+        _ => None,
+    }
 }
 
 fn command_danger(command: &Command, places: &Places, depth: usize) -> Option<&'static str> {
@@ -107,7 +128,7 @@ fn command_danger(command: &Command, places: &Places, depth: usize) -> Option<&'
         .iter()
         .chain(command.redirects.iter().filter_map(|r| r.target.as_ref()))
     {
-        if credential(&word.text) {
+        if places.touches_credential(word) {
             return Some("Touches a credentials file.");
         }
         for inner in &word.substs {
@@ -153,9 +174,10 @@ fn command_danger(command: &Command, places: &Places, depth: usize) -> Option<&'
     // Code run by `sh -c '…'` or `eval '…'` is checked like the rest.
     let script = match name {
         "eval" => Some(join(args)),
+        // `-c` alone or in a cluster such as `-lc` or `-ec`.
         _ if SHELLS.contains(&name) => args
             .iter()
-            .position(|a| a.text == "-c")
+            .position(|a| short_flag(a, 'c'))
             .and_then(|i| args.get(i + 1))
             .map(|a| a.text.clone()),
         _ => None,
@@ -176,6 +198,9 @@ fn command_danger(command: &Command, places: &Places, depth: usize) -> Option<&'
             .any(|c| DOWNLOADERS.contains(&unwrap(&c.words).0))
     {
         return Some("Runs a script downloaded from the internet.");
+    }
+    if reads_credentials_recursively(name, args, places) {
+        return Some("Reads a folder that holds credentials.");
     }
     match name {
         "rm" => rm_danger(args, places),
@@ -203,6 +228,78 @@ fn command_danger(command: &Command, places: &Places, depth: usize) -> Option<&'
         "git" => git_danger(args),
         _ => None,
     }
+}
+
+/// Whether `name` reads every file under a folder that holds credentials,
+/// such as home (`grep -r`, `rg`, `diff -r`).
+fn reads_credentials_recursively(name: &str, args: &[Word], places: &Places) -> bool {
+    // `git diff` compares folders outside the repository like `diff -r`, and
+    // `git grep --no-index` or `--untracked` reads files git doesn't track.
+    if name == "git" {
+        let Some((sub, rest)) = git_subcommand(args) else {
+            return false;
+        };
+        let moved = args
+            .iter()
+            .any(|a| ["-C", "--git-dir", "--work-tree"].contains(&a.text.as_str()));
+        let reads = match sub {
+            "diff" => true,
+            "grep" => rest
+                .iter()
+                .any(|a| long_option(a, "--no-index") || long_option(a, "--untracked")),
+            _ => false,
+        };
+        if !reads {
+            return false;
+        }
+        if moved {
+            return true;
+        }
+        let mut paths = positional(rest);
+        if sub == "grep" && paths.len() < 2 {
+            paths.push(&HERE);
+        }
+        return paths_hold_credentials(&paths, places);
+    }
+    let recursive = match name {
+        "rg" => true,
+        "grep" | "egrep" | "fgrep" => args.iter().any(|a| {
+            short_flag(a, 'r')
+                || short_flag(a, 'R')
+                || short_flag(a, 'd')
+                || long_option(a, "--recursive")
+                || long_option(a, "--dereference-recursive")
+                || long_option(a, "--directories")
+        }),
+        "diff" => args
+            .iter()
+            .any(|a| short_flag(a, 'r') || long_option(a, "--recursive")),
+        _ => false,
+    };
+    if !recursive {
+        return false;
+    }
+    // Every word not an option may be a path (the pattern is checked too,
+    // harmlessly); with no path besides the pattern the current folder is read.
+    let mut paths = positional(args);
+    if paths.len() < 2 {
+        paths.push(&HERE);
+    }
+    paths_hold_credentials(&paths, places)
+}
+
+/// The current folder, as a word.
+static HERE: std::sync::LazyLock<Word> = std::sync::LazyLock::new(|| Word {
+    text: ".".into(),
+    ..Word::default()
+});
+
+/// Whether any of `paths` is, or may be, a folder that holds credentials.
+fn paths_hold_credentials(paths: &[&Word], places: &Places) -> bool {
+    paths.iter().any(|path| match places.resolve(path) {
+        Some(resolved) => places.holds_credentials(&resolved.path),
+        None => true,
+    })
 }
 
 fn rm_danger(args: &[Word], places: &Places) -> Option<&'static str> {

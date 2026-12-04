@@ -483,14 +483,18 @@ that would wait for you is checked first:
    `rg`, `find`, `wc`, `diff`, `pwd` and other inspection tools (without options that
    write files or run commands, like `find -exec` or `sort -o`), and read-only git
    (`status`, `diff`, `log`, `show`, `blame`, listing branches…). Every part of the line
-   must read: no `$(…)`, no `VAR=value`, no redirects except to `/dev/null`. Build and test
-   commands (`cargo test`, `npm test`, `make`) run project code, so they are not on this list.
+   must read and say what it does in plain words: no `$VAR`, `${…}`, `$((…))` or `$(…)`
+   (any of them could hide an option or a command), no brace expansion such as `{a,b}`, no
+   `VAR=value`, no redirects except to `/dev/null`. `--version` runs at once only for
+   well-known tools (`git`, `node`, `python`, `cargo`…). Build and test commands
+   (`cargo test`, `npm test`, `make`) run project code, so they are not on this list.
 2. **Clearly risky calls always ask**: `sudo`; disk, system and account tools; recursive
    `rm` of a broad path (home, `/`, the chat folder itself, `*`) or of a path it can't work
    out; deleting or writing outside the chat folder (temporary folders aside); recursive
    `chmod`/`chown`; `curl … | sh`; `git push --force`, `reset --hard`, `clean -f`,
-   `branch -D` and the like; and anything naming credentials (`~/.ssh`, `.env`, `.aws`,
-   keys, session files).
+   `branch -D` and the like; anything naming credentials (`~/.ssh`, `.env`, `.aws`,
+   `~/.config/gh`, `~/.docker`, keys, session files), however the name is spelled or
+   globbed; and searching a folder that holds them (`grep -r … ~`, `rg … ~`).
 3. **Everything else goes to a fast model** (Settings → Chats → Auto mode; by default the
    first "mini" model offered, else the current one) at its lowest effort, with the call,
    its folder and your last two messages. It answers allow or ask with a short reason.
@@ -577,7 +581,8 @@ tool. `update_plan` and `ask_user` don't run hooks.
   open: a hook that times out, can't be started, is killed by a signal or exits with any
   code other than 2 lets the call through to normal approval, so don't rely on one alone
   to keep a command from running (in Auto mode or with a saved rule it then runs without
-  asking).
+  asking). A hook counts as done when it exits, even if something it started in the
+  background keeps running.
 - **PostToolUse** runs after a call ran, and the next round waits for it. What it prints
   (with exit 0), or its stderr (with exit 2), is added to the result the model sees after a
   `[PostToolUse hook]` line, up to 4 KB, and shows in the card's output.

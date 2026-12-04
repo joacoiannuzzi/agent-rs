@@ -5,9 +5,11 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use serde_json::{Map, Value, json};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 
 use super::{Event, Hook};
@@ -21,6 +23,9 @@ pub const BLOCK_EXIT_CODE: i32 = 2;
 pub const NOTE_LIMIT: usize = 4 * 1024;
 /// Output kept from each stream of a hook.
 const OUTPUT_LIMIT: usize = 64 * 1024;
+/// How long to wait, once a hook has exited, for the rest of its output: a
+/// process it left running in the background may hold the pipes open.
+const OUTPUT_GRACE: Duration = Duration::from_millis(500);
 
 /// Where an event happens, for a hook's input.
 #[derive(Clone, Debug, Default)]
@@ -279,18 +284,23 @@ pub async fn run_hook(hook: &Hook, input: &str, dir: &Path) -> HookRun {
             let _ = stdin.write_all(&input).await;
         }
     };
+    // The output is read on its own, so the hook counts as done when it exits,
+    // even if something it started keeps the pipes open: a hook that blocks
+    // and leaves a process behind must still block.
+    let stdout = Collector::start(child.stdout.take());
+    let stderr = Collector::start(child.stderr.take());
     let work = async {
-        let ((), output) = futures_util::future::join(write, child.wait_with_output()).await;
-        output
+        let ((), status) = futures_util::future::join(write, child.wait()).await;
+        status
     };
     match tokio::time::timeout(hook.timeout, work).await {
-        Ok(Ok(output)) => {
+        Ok(Ok(status)) => {
             // It ended by itself: whatever it left running stays.
             group.disarm();
             HookRun {
-                exit_code: output.status.code(),
-                stdout: text(&output.stdout),
-                stderr: text(&output.stderr),
+                exit_code: status.code(),
+                stdout: text(&stdout.finish().await),
+                stderr: text(&stderr.finish().await),
                 timed_out: false,
                 error: None,
             }
@@ -299,11 +309,51 @@ pub async fn run_hook(hook: &Hook, input: &str, dir: &Path) -> HookRun {
             error: Some(format!("failed to run: {e}")),
             ..HookRun::default()
         },
-        // Dropping the child and the group kills them.
+        // Dropping the child, the group and the collectors kills and stops them.
         Err(_) => HookRun {
             timed_out: true,
             ..HookRun::default()
         },
+    }
+}
+
+/// Reads a hook's stdout or stderr in the background, keeping the first
+/// `OUTPUT_LIMIT` bytes and draining the rest.
+struct Collector {
+    bytes: Arc<Mutex<Vec<u8>>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Collector {
+    fn start(reader: Option<impl AsyncRead + Unpin + Send + 'static>) -> Self {
+        let bytes = Arc::new(Mutex::new(Vec::new()));
+        let sink = bytes.clone();
+        let task = tokio::spawn(async move {
+            let Some(mut reader) = reader else {
+                return;
+            };
+            let mut chunk = [0u8; 8192];
+            while let Ok(read @ 1..) = reader.read(&mut chunk).await {
+                let mut bytes = sink.lock().unwrap_or_else(PoisonError::into_inner);
+                // One byte over the limit, so `text` notes the cut.
+                let room = (OUTPUT_LIMIT + 1).saturating_sub(bytes.len());
+                bytes.extend_from_slice(&chunk[..read.min(room)]);
+            }
+        });
+        Self { bytes, task }
+    }
+
+    /// What was read, waiting at most `OUTPUT_GRACE` for the end.
+    async fn finish(mut self) -> Vec<u8> {
+        // On time or not, dropping `self` then stops the reader.
+        let _ = tokio::time::timeout(OUTPUT_GRACE, &mut self.task).await;
+        std::mem::take(&mut *self.bytes.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
+
+impl Drop for Collector {
+    fn drop(&mut self) {
+        self.task.abort();
     }
 }
 
@@ -557,6 +607,20 @@ mod tests {
             // A hook that times out doesn't block.
             let outcome = pre_tool_use(&[slow], &context(), "exec_command", "{}").await;
             assert_eq!(outcome, PreOutcome::Allow);
+        }
+
+        #[tokio::test]
+        async fn a_hook_that_blocks_and_leaves_a_process_behind_still_blocks() {
+            // The background `sleep` keeps stdout and stderr open after the
+            // hook exits.
+            let blocker = Hook {
+                timeout: Duration::from_secs(5),
+                ..hook("sleep 30 & echo 'not allowed' >&2; exit 2")
+            };
+            let started = std::time::Instant::now();
+            let outcome = pre_tool_use(&[blocker], &context(), "exec_command", "{}").await;
+            assert_eq!(outcome, PreOutcome::Block("not allowed".into()));
+            assert!(started.elapsed() < Duration::from_secs(3));
         }
 
         #[tokio::test]

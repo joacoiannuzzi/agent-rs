@@ -13,7 +13,11 @@ pub struct Word {
     pub expands: bool,
     /// Has unquoted glob characters (`*`, `?`, `[`).
     pub glob: bool,
-    /// Commands substituted into the word: `$(…)`, backticks, `<(…)`, `>(…)`.
+    /// Has unquoted brace expansion (`{a,b}`, `{1..3}`), which the shell
+    /// turns into several words the text doesn't show.
+    pub braces: bool,
+    /// Commands substituted into the word: `$(…)`, backticks, `<(…)`, `>(…)`,
+    /// including those inside `${…}` and `$((…))`.
     pub substs: Vec<String>,
 }
 
@@ -46,14 +50,45 @@ pub struct Command {
 /// Commands joined by `|`: each one's output feeds the next.
 pub type Pipeline = Vec<Command>;
 
+/// How deeply `${…}` and `$((…))` may nest before the lexer gives up.
+const MAX_NESTING: usize = 8;
+
 /// Splits `src` into pipelines (separated by `;`, `&&`, `||`, `&`, newlines
 /// and subshell parentheses).
 pub fn parse(src: &str) -> Result<Vec<Pipeline>, String> {
+    parse_nested(src, 0)
+}
+
+fn parse_nested(src: &str, nesting: usize) -> Result<Vec<Pipeline>, String> {
+    if nesting > MAX_NESTING {
+        return Err("Expansions nest too deeply.".into());
+    }
     Lexer {
         chars: src.chars().collect(),
+        nesting,
         ..Lexer::default()
     }
     .run()
+}
+
+/// The commands substituted anywhere in `text`, the body of a `${…}` or
+/// `$((…))`: the shell runs those too. In a body read as if double-quoted
+/// (`quoted`), single quotes don't hide anything, so they are dropped first.
+fn nested_substs(text: &str, nesting: usize, quoted: bool) -> Result<Vec<String>, String> {
+    let text = if quoted {
+        text.replace('\'', "")
+    } else {
+        text.to_owned()
+    };
+    let pipelines = parse_nested(&text, nesting + 1)?;
+    let mut substs = Vec::new();
+    for command in pipelines.iter().flatten() {
+        let targets = command.redirects.iter().filter_map(|r| r.target.as_ref());
+        for word in command.words.iter().chain(targets) {
+            substs.extend(word.substs.iter().cloned());
+        }
+    }
+    Ok(substs)
 }
 
 #[derive(Default)]
@@ -66,6 +101,12 @@ struct Lexer {
     word: Option<Word>,
     /// A redirect whose target is the next word.
     redirect: Option<RedirectKind>,
+    /// How many `${…}` or `$((…))` bodies this text sits in.
+    nesting: usize,
+    /// Unquoted `{` not yet closed in the current word.
+    brace_depth: usize,
+    /// A `,` or `..` was seen inside those braces.
+    brace_list: bool,
 }
 
 impl Lexer {
@@ -74,7 +115,8 @@ impl Lexer {
             self.i += 1;
             match c {
                 '\n' | ';' => self.end_pipeline()?,
-                ' ' | '\t' | '\r' => self.finish_word(),
+                // A carriage return is part of a word to the shell, not a blank.
+                ' ' | '\t' => self.finish_word(),
                 '&' => match self.peek(0) {
                     Some('&') => {
                         self.i += 1;
@@ -100,6 +142,15 @@ impl Lexer {
                     }
                     _ => self.end_command()?,
                 },
+                // `(…)` inside a word is a zsh or extglob pattern group
+                // (`a(b|c)`, `@(x)`) or zsh `=(…)`, which runs its body.
+                '(' if self.word.is_some() && self.peek(0) != Some(')') => {
+                    let inner = self.balanced()?;
+                    let word = self.word();
+                    word.text.push_str(&format!("({inner})"));
+                    word.glob = true;
+                    word.substs.push(inner);
+                }
                 '(' | ')' => self.end_pipeline()?,
                 '#' if self.word.is_none() => {
                     while self.peek(0).is_some_and(|c| c != '\n') {
@@ -119,7 +170,7 @@ impl Lexer {
                     }
                     None => self.word().text.push('\\'),
                 },
-                '$' => self.dollar()?,
+                '$' => self.dollar(false)?,
                 '`' => self.backtick()?,
                 '<' | '>' if self.peek(0) == Some('(') => {
                     self.i += 1;
@@ -130,6 +181,7 @@ impl Lexer {
                 }
                 '<' | '>' => self.redirect_operator(c)?,
                 c => {
+                    self.track_braces(c);
                     let word = self.word();
                     word.glob |= matches!(c, '*' | '?' | '[');
                     word.text.push(c);
@@ -149,7 +201,26 @@ impl Lexer {
         self.word.get_or_insert_with(Word::default)
     }
 
+    /// Notes brace expansion in the current word from an unquoted `c`.
+    fn track_braces(&mut self, c: char) {
+        let after_dot = self.word.as_ref().is_some_and(|w| w.text.ends_with('.'));
+        match c {
+            '{' => self.brace_depth += 1,
+            '}' if self.brace_depth > 0 => {
+                self.brace_depth -= 1;
+                if self.brace_list {
+                    self.word().braces = true;
+                }
+            }
+            ',' if self.brace_depth > 0 => self.brace_list = true,
+            '.' if self.brace_depth > 0 && after_dot => self.brace_list = true,
+            _ => {}
+        }
+    }
+
     fn finish_word(&mut self) {
+        self.brace_depth = 0;
+        self.brace_list = false;
         let Some(word) = self.word.take() else {
             return;
         };
@@ -210,7 +281,7 @@ impl Lexer {
                     Some('\n') => self.i += 1,
                     _ => self.word().text.push('\\'),
                 },
-                '$' => self.dollar()?,
+                '$' => self.dollar(true)?,
                 '`' => self.backtick()?,
                 c => self.word().text.push(c),
             }
@@ -219,14 +290,19 @@ impl Lexer {
     }
 
     /// After a `$`: a substitution, an expansion, or a plain dollar sign.
-    fn dollar(&mut self) -> Result<(), String> {
+    /// `quoted`: inside double quotes, where `'` is an ordinary character and
+    /// `$'` is just a dollar sign.
+    fn dollar(&mut self, quoted: bool) -> Result<(), String> {
         match self.peek(0) {
+            // Arithmetic reads its body as if double-quoted.
             Some('(') if self.peek(1) == Some('(') => {
                 self.i += 1;
                 let inner = self.balanced()?;
+                let substs = nested_substs(&inner, self.nesting, true)?;
                 let word = self.word();
                 word.text.push_str(&format!("$({inner})"));
                 word.expands = true;
+                word.substs.extend(substs);
             }
             Some('(') => {
                 self.i += 1;
@@ -235,37 +311,28 @@ impl Lexer {
                 word.text.push_str(&format!("$({inner})"));
                 word.substs.push(inner);
             }
+            Some('[') => {
+                // `$[…]`, old-style arithmetic.
+                self.i += 1;
+                let inner = self.bracketed()?;
+                let substs = nested_substs(&inner, self.nesting, true)?;
+                let word = self.word();
+                word.text.push_str(&format!("$[{inner}]"));
+                word.expands = true;
+                word.substs.extend(substs);
+            }
             Some('{') => {
                 self.i += 1;
-                let inner = self.until('}')?;
+                let inner = self.braced(quoted)?;
+                let substs = nested_substs(&inner, self.nesting, quoted)?;
                 let word = self.word();
                 word.text.push_str(&format!("${{{inner}}}"));
                 word.expands = true;
+                word.substs.extend(substs);
             }
-            Some('\'') => {
-                // ANSI-C quoting: close enough to treat as a literal.
+            Some('\'') if !quoted => {
                 self.i += 1;
-                let mut text = String::new();
-                loop {
-                    match self.peek(0) {
-                        None => return Err("Unclosed `$'`.".into()),
-                        Some('\'') => {
-                            self.i += 1;
-                            break;
-                        }
-                        Some('\\') => {
-                            text.push('\\');
-                            if let Some(next) = self.peek(1) {
-                                text.push(next);
-                            }
-                            self.i += 2;
-                        }
-                        Some(c) => {
-                            text.push(c);
-                            self.i += 1;
-                        }
-                    }
-                }
+                let text = self.ansi_c()?;
                 self.word().text.push_str(&text);
             }
             Some(c) if c.is_ascii_alphanumeric() || "_?$#@*!-".contains(c) => {
@@ -288,6 +355,148 @@ impl Lexer {
             _ => self.word().text.push('$'),
         }
         Ok(())
+    }
+
+    /// The text of a `$'…'` string, just opened, with its escapes worked out
+    /// as the shell does: `$'-\x65xec'` is `-exec`.
+    fn ansi_c(&mut self) -> Result<String, String> {
+        let mut text = String::new();
+        loop {
+            let Some(c) = self.peek(0) else {
+                return Err("Unclosed `$'`.".into());
+            };
+            self.i += 1;
+            match c {
+                '\'' => return Ok(text),
+                '\\' => {
+                    let Some(escape) = self.peek(0) else {
+                        return Err("Unclosed `$'`.".into());
+                    };
+                    self.i += 1;
+                    // `None`: not an escape the shell knows, so it keeps the backslash.
+                    let code = match escape {
+                        'a' => Some(0x07),
+                        'b' => Some(0x08),
+                        'e' | 'E' => Some(0x1b),
+                        'f' => Some(0x0c),
+                        'n' => Some(0x0a),
+                        'r' => Some(0x0d),
+                        't' => Some(0x09),
+                        'v' => Some(0x0b),
+                        '\\' | '\'' | '"' | '?' => Some(u32::from(escape)),
+                        'x' => self.digits(16, 2),
+                        'u' => self.digits(16, 4),
+                        'U' => self.digits(16, 8),
+                        '0'..='7' => {
+                            self.i -= 1;
+                            self.digits(8, 3)
+                        }
+                        'c' => {
+                            let Some(next) = self.peek(0) else {
+                                return Err("Unclosed `$'`.".into());
+                            };
+                            self.i += 1;
+                            Some(u32::from(next) & 0x1f)
+                        }
+                        _ => None,
+                    };
+                    let Some(code) = code else {
+                        text.push('\\');
+                        text.push(escape);
+                        continue;
+                    };
+                    match char::from_u32(code) {
+                        // The shell ends the string at a NUL; don't guess.
+                        Some(c) if c != '\0' => text.push(c),
+                        _ => return Err("Can't read a `$'…'` escape.".into()),
+                    }
+                }
+                c => text.push(c),
+            }
+        }
+    }
+
+    /// Up to `max` digits in `radix`, as a number; `None` if there are none.
+    fn digits(&mut self, radix: u32, max: usize) -> Option<u32> {
+        let mut value: Option<u32> = None;
+        for _ in 0..max {
+            let Some(digit) = self.peek(0).and_then(|c| c.to_digit(radix)) else {
+                break;
+            };
+            self.i += 1;
+            value = Some(
+                value
+                    .unwrap_or(0)
+                    .saturating_mul(radix)
+                    .saturating_add(digit),
+            );
+        }
+        value
+    }
+
+    /// The text up to the `]` matching a `$[` just consumed.
+    fn bracketed(&mut self) -> Result<String, String> {
+        let start = self.i;
+        let mut depth = 1;
+        while let Some(c) = self.peek(0) {
+            self.i += 1;
+            match c {
+                '\\' => self.i += 1,
+                '[' => depth += 1,
+                ']' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Ok(self.chars[start..self.i - 1].iter().collect());
+                    }
+                }
+                _ => {}
+            }
+        }
+        Err("Unclosed `$[`.".into())
+    }
+
+    /// The text up to the `}` matching a `${` just consumed, past quotes and
+    /// substitutions that may hold a `}` of their own. Inside double quotes
+    /// (`quoted`) a `'` is an ordinary character.
+    fn braced(&mut self, quoted: bool) -> Result<String, String> {
+        let start = self.i;
+        let mut depth = 1;
+        while let Some(c) = self.peek(0) {
+            self.i += 1;
+            match c {
+                '\\' => self.i += 1,
+                '\'' if !quoted => {
+                    self.until('\'')?;
+                }
+                '"' => loop {
+                    match self.peek(0) {
+                        None => return Err("Unclosed `\"`.".into()),
+                        Some('\\') => self.i += 2,
+                        Some('"') => {
+                            self.i += 1;
+                            break;
+                        }
+                        Some(_) => self.i += 1,
+                    }
+                },
+                '`' => {
+                    self.until('`')?;
+                }
+                '$' if self.peek(0) == Some('(') => {
+                    self.i += 1;
+                    self.balanced()?;
+                }
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Ok(self.chars[start..self.i - 1].iter().collect());
+                    }
+                }
+                _ => {}
+            }
+        }
+        Err("Unclosed `${`.".into())
     }
 
     fn backtick(&mut self) -> Result<(), String> {
@@ -369,11 +578,17 @@ impl Lexer {
             }
             ('>' | '<', Some('&')) => {
                 self.i += 1;
-                let rest = self.peek(0);
-                if rest.is_some_and(|c| c.is_ascii_digit() || c == '-') {
-                    while self.peek(0).is_some_and(|c| c.is_ascii_digit() || c == '-') {
-                        self.i += 1;
-                    }
+                // `>&2` copies a descriptor; `>&2x` writes to the file `2x`.
+                let mut end = 0;
+                while self
+                    .peek(end)
+                    .is_some_and(|c| c.is_ascii_digit() || c == '-')
+                {
+                    end += 1;
+                }
+                let ends_word = self.peek(end).is_none_or(|c| " \t\n;&|<>()".contains(c));
+                if end > 0 && ends_word {
+                    self.i += end;
                     self.finish_word();
                     self.command.redirects.push(Redirect {
                         kind: RedirectKind::Dup,
