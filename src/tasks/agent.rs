@@ -20,6 +20,7 @@ use self::calls::Call;
 use crate::chats::AllowedCommand;
 use crate::checkpoints::FileChange;
 use crate::codex::{ApiError, ChatRequest, CodexClient, ModelInfo, StreamEvent, message_item};
+use crate::hooks::{HookConfig, HookContext};
 use crate::mcp::SharedTools;
 use crate::permissions::PermissionMode;
 use crate::permissions::saved::SavedRules;
@@ -67,6 +68,11 @@ pub struct AgentJob {
     pub classifier: Option<ModelInfo>,
     /// The chat's latest user messages, for the classifier.
     pub user_messages: Vec<String>,
+    /// The user's hooks, as when it started; its tool calls run the
+    /// PreToolUse and PostToolUse ones.
+    pub hooks: Arc<HookConfig>,
+    /// The chat, folder and task id its hooks are told about.
+    pub hook_context: HookContext,
 }
 
 /// What a sub-agent reports while it works.
@@ -89,9 +95,8 @@ pub async fn run(
     on_update: impl Fn(Update) + Send + Sync,
 ) -> Result<String, String> {
     let mut input = vec![message_item("user", &job.prompt)];
-    on_update(Update::Activity("Thinking".into()));
     for _ in 0..job.max_rounds {
-        let (items, incomplete) = round(client, &job, &input).await?;
+        let (items, incomplete) = round(client, &job, &input, "Thinking", &on_update).await?;
         let calls: Vec<Call> = items.iter().filter_map(Call::from_item).collect();
         input.extend(items.iter().filter_map(crate::codex::replay_item));
         for text in items.iter().filter_map(message_text) {
@@ -124,18 +129,21 @@ pub async fn run(
             };
             input.push(json!({ "type": kind, "call_id": call.call_id, "output": output }));
         }
-        on_update(Update::Activity("Thinking".into()));
     }
     wrap_up(client, &job, input, &on_update).await
 }
 
-/// Streams one model round; returns its output items, and why the reply
-/// was cut short if it was.
+/// Streams one model round, showing `activity` meanwhile; returns its
+/// output items, and why the reply was cut short if it was. While the
+/// request is tried again after a failure, the activity says so.
 async fn round(
     client: &CodexClient,
     job: &AgentJob,
     input: &[Value],
+    activity: &str,
+    on_update: &impl Fn(Update),
 ) -> Result<(Vec<Value>, Option<String>), String> {
+    on_update(Update::Activity(activity.into()));
     let mode = read_mode(&job.mode);
     let mut tools = tools::agent_specs(job.freeform_apply_patch, mode != PermissionMode::Ask);
     tools.extend(extras::specs(job, mode));
@@ -149,11 +157,24 @@ async fn round(
     };
     let mut items = Vec::new();
     let mut incomplete = None;
+    let mut retrying = false;
     client
-        .stream_chat(request, |event| match event {
-            StreamEvent::Item(item) => items.push(item),
-            StreamEvent::Incomplete(reason) => incomplete = Some(reason),
-            _ => {}
+        .stream_chat(request, |event| {
+            if retrying && !matches!(event, StreamEvent::Retrying { .. }) {
+                retrying = false;
+                on_update(Update::Activity(activity.into()));
+            }
+            match event {
+                StreamEvent::Item(item) => items.push(item),
+                StreamEvent::Incomplete(reason) => incomplete = Some(reason),
+                StreamEvent::Retrying { attempt, of, .. } => {
+                    retrying = true;
+                    on_update(Update::Activity(format!(
+                        "Reconnecting… (attempt {attempt} of {of})"
+                    )));
+                }
+                _ => {}
+            }
         })
         .await
         .map_err(|e| match e {
@@ -173,7 +194,6 @@ async fn wrap_up(
     let rounds = job.max_rounds;
     let limit = format!("It used all {rounds} rounds of tool calls it had");
     on_update(Update::Log(format!("{limit}; asking for its report.")));
-    on_update(Update::Activity("Writing its report".into()));
     input.push(message_item(
         "user",
         &format!(
@@ -181,7 +201,7 @@ async fn wrap_up(
 more tools. Reply now with your report: what you found or did, and what is left undone."
         ),
     ));
-    let (items, _) = round(client, job, &input).await?;
+    let (items, _) = round(client, job, &input, "Writing its report", on_update).await?;
     let report = items
         .iter()
         .filter_map(message_text)

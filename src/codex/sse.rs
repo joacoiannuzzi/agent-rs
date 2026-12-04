@@ -20,11 +20,29 @@ pub enum StreamEvent {
     Completed,
     /// The reply stopped early; carries the server's reason (e.g. `max_output_tokens`).
     Incomplete(String),
+    /// The request failed before any output and is about to be tried again:
+    /// `attempt` of `of` tries, after failing because of `reason`.
+    Retrying {
+        attempt: u32,
+        of: u32,
+        reason: String,
+    },
 }
 
 impl StreamEvent {
     pub fn is_terminal(&self) -> bool {
         matches!(self, StreamEvent::Completed | StreamEvent::Incomplete(_))
+    }
+
+    /// Part of the reply itself, which a retry would send again.
+    pub fn is_output(&self) -> bool {
+        matches!(
+            self,
+            StreamEvent::Text(_)
+                | StreamEvent::Reasoning(_)
+                | StreamEvent::ItemStarted(_)
+                | StreamEvent::Item(_)
+        )
     }
 }
 

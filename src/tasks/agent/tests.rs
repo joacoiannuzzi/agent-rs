@@ -170,6 +170,8 @@ fn job(mode: PermissionMode) -> AgentJob {
         max_rounds: DEFAULT_ROUNDS,
         classifier: None,
         user_messages: Vec::new(),
+        hooks: Default::default(),
+        hook_context: Default::default(),
     }
 }
 
@@ -494,4 +496,43 @@ async fn reports_the_files_its_patches_change() {
     );
     assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "two\n");
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn hooks_see_sub_agent_calls() {
+    let http = reqwest::Client::new();
+    let auth =
+        crate::auth::AuthStore::in_memory(http.clone(), crate::auth::tokens_for_tests("acct"));
+    let client = CodexClient::with_base_url(http, auth, "http://127.0.0.1:9");
+    let mut job = job(PermissionMode::Bypass);
+    job.workdir = std::env::temp_dir();
+    job.hook_context.folder = std::env::temp_dir();
+    job.hook_context.agent = Some("agent-1".into());
+    job.hooks = Arc::new(
+        crate::hooks::config::parse(
+            r#"{"hooks": {
+                "PreToolUse": [{"matcher": "exec_command",
+                    "command": "grep -q forbidden && { echo 'not that' >&2; exit 2; }; exit 0"}],
+                "PostToolUse": [{"matcher": "exec_*",
+                    "command": "grep -q '\"agent_id\":\"agent-1\"' && echo 'checked by hook'"}]
+            }}"#,
+        )
+        .unwrap(),
+    );
+    let call = |cmd: &str| Call {
+        call_id: "c1".into(),
+        name: "exec_command".into(),
+        arguments: json!({ "cmd": cmd }).to_string(),
+        custom: false,
+    };
+    let blocked = call("echo forbidden").run(&client, &job, &|_| {}).await;
+    assert_eq!(blocked, json!("Blocked by hook: not that"));
+    let ran = call("echo fine").run(&client, &job, &|_| {}).await;
+    let ran = ran.as_str().unwrap();
+    assert!(ran.contains("fine"), "{ran}");
+    assert!(
+        ran.ends_with("\n\n[PostToolUse hook]\nchecked by hook"),
+        "{ran}"
+    );
 }

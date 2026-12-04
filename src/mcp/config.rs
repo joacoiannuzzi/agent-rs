@@ -388,10 +388,17 @@ pub fn expand(text: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<String
     Ok(out)
 }
 
-/// An environment variable: the app's own, or else the login shell's, since
+/// An environment variable as a server would see it: the shell snapshot's
+/// when one is ready (it includes what ~/.zshrc or ~/.bashrc export, and
+/// servers start with it), else the app's own, else the login shell's, since
 /// an app opened from the Dock or a launcher doesn't see what the shell
 /// profile exports.
 pub fn env_var(name: &str) -> Option<String> {
+    if let Some(snapshot) = crate::tools::shell_env::current()
+        && let Some(value) = snapshot.var(name)
+    {
+        return Some(value.to_owned());
+    }
     std::env::var(name)
         .ok()
         .or_else(|| login_shell_env().get(name).cloned())

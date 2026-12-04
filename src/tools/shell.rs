@@ -163,6 +163,8 @@ impl ShellCall {
     ) -> ShellOutput {
         let started = Instant::now();
         let dir = self.resolve_workdir(default_dir);
+        // Wait for the shell snapshot if it's being taken; `shell_command` uses it.
+        super::shell_env::ensure().await;
         let mut command = shell_command(&self.cmd);
         command
             .current_dir(&dir)
@@ -234,14 +236,14 @@ impl ShellCall {
 }
 
 /// Kills a background command's process group when dropped, unless disarmed.
-pub(super) struct ProcessGroup(Option<u32>);
+pub(crate) struct ProcessGroup(Option<u32>);
 
 impl ProcessGroup {
-    pub(super) fn new(leader: Option<u32>) -> Self {
+    pub(crate) fn new(leader: Option<u32>) -> Self {
         Self(leader)
     }
 
-    pub(super) fn disarm(&mut self) {
+    pub(crate) fn disarm(&mut self) {
         self.0 = None;
     }
 }
@@ -419,18 +421,37 @@ impl ShellOutput {
     }
 }
 
-/// The user's shell as a login shell, so PATH matches their terminal.
+/// The user's shell, set up the way their terminal is: with the shell
+/// snapshot if it is ready now, else as a login shell.
 /// stderr is merged into stdout inside the shell to keep the two in order.
 #[cfg(unix)]
 fn shell_command(cmd: &str) -> Command {
-    let mut command = Command::new(user_shell());
-    command.arg("-lc").arg(format!("exec 2>&1\n{cmd}"));
-    command
+    shell_command_with(cmd, super::shell_env::current().as_deref())
+}
+
+/// The user's shell running `cmd` after loading `snapshot` (see
+/// `shell_env`), or as a login shell (`-lc`) without one, which reads the
+/// login files but not ~/.zshrc or ~/.bashrc.
+#[cfg(unix)]
+fn shell_command_with(cmd: &str, snapshot: Option<&super::shell_env::Snapshot>) -> Command {
+    match snapshot {
+        Some(snapshot) => {
+            let mut command = Command::new(&snapshot.shell);
+            let body = format!("exec 2>&1\n{}", super::shell_env::eval_line(cmd));
+            command.arg("-c").arg(snapshot.script(&[], &body));
+            command
+        }
+        None => {
+            let mut command = Command::new(user_shell());
+            command.arg("-lc").arg(format!("exec 2>&1\n{cmd}"));
+            command
+        }
+    }
 }
 
 /// The user's shell, if it is one commands can run in, else `/bin/sh`.
 #[cfg(unix)]
-pub(super) fn user_shell() -> String {
+pub(crate) fn user_shell() -> String {
     std::env::var("SHELL")
         .ok()
         .filter(|s| {
@@ -443,6 +464,11 @@ pub(super) fn user_shell() -> String {
 
 #[cfg(windows)]
 fn shell_command(cmd: &str) -> Command {
+    shell_command_with(cmd, None)
+}
+
+#[cfg(windows)]
+fn shell_command_with(cmd: &str, _snapshot: Option<&super::shell_env::Snapshot>) -> Command {
     let mut command = Command::new("cmd");
     command.arg("/C").arg(cmd);
     command

@@ -4,7 +4,19 @@ A desktop chat app for AI agents, written in Rust with [egui](https://github.com
 It signs in with your ChatGPT account (the same OAuth login the Codex CLI uses) and chats
 through the ChatGPT Codex backend. The model can run shell commands and edit files with
 patches (Codex's `apply_patch` format), which you approve one by one, read files, look at
-images, list directories, search file contents, and search the web.
+images, list directories, search file contents, and search the web. Type `/` in the
+message box to invoke a skill, or `@` to mention a file in the chat's folder: mentioned
+files are attached to the message, up to 20 files and 25 MB. Paths with spaces can't be
+mentioned, and in an answer to a question the model asked, a mention stays plain text.
+
+## Download
+
+Each `v*` tag publishes a [GitHub Release](../../releases) with a macOS app
+(`agent-rs-<version>-macos-universal.zip`, Apple silicon and Intel) and a Linux x86_64
+binary (`agent-rs-<version>-linux-x86_64.tar.gz`). Unzip the app and move `agent-rs.app` to
+Applications. Unless the release was signed and notarized, macOS blocks it the first time:
+open it once, then click **Open Anyway** in System Settings → Privacy & Security. The Linux
+binary needs an X11 or Wayland desktop; it loads those libraries when it starts.
 
 ## Run
 
@@ -45,19 +57,39 @@ git config core.hooksPath .githooks
 Skip it for a single commit with `git commit --no-verify`.
 
 GitHub Actions runs the same script on pushes to `main` and on pull requests
-(`.github/workflows/check.yml`, on macOS so no extra system libraries are needed).
+(`.github/workflows/check.yml`) on macOS and Ubuntu, and `cargo clippy` and `cargo test`
+on Windows. Ubuntu installs the few system packages eframe needs first.
+
+`.github/workflows/release.yml` builds the release files when a `v*` tag is pushed (or
+when run by hand, keeping them as workflow artifacts without making a release). It signs
+and notarizes the macOS app when the `APPLE_CERTIFICATE` (a base64 `.p12` holding a
+Developer ID Application certificate), `APPLE_CERTIFICATE_PASSWORD`, `APPLE_ID`,
+`APPLE_TEAM_ID` and `APPLE_APP_PASSWORD` (an app-specific password) secrets are set, and
+skips those steps otherwise. To build the app bundle locally:
+
+```bash
+scripts/bundle-macos.sh           # target/bundle/agent-rs.app, arm64 + x86_64
+scripts/bundle-macos.sh --native  # this Mac's architecture only, quicker
+```
+
+The universal build needs both Rust targets:
+`rustup target add aarch64-apple-darwin x86_64-apple-darwin`.
 
 ## Layout
 
 ```
 src/
-  main.rs            window setup
+  main.rs            logging and the panic hook, window setup
   backend.rs         tokio runtime; network tasks report to the UI over a channel
   conversation.rs    chat transcript model
   attachment.rs      files and images attached to messages
   fs_util.rs         private atomic file writes
+  logging.rs         log file (0600, rotated at 5 MB), error!/warn!/info!, crash reports
   settings.rs        saved preferences (model, effort; never credentials)
   project_docs.rs    AGENTS.md / CLAUDE.md discovery, size limit, the prompt section
+  mentions/
+    mod.rs           @path mentions: the one being typed, resolving inside the folder, attaching
+    rank.rs          fuzzy ranking of the folder's paths for the @ menu
   auth/
     oauth.rs         PKCE login, loopback callback (shared with MCP sign-in), token exchange and refresh
     storage.rs       session file (0600, atomic writes)
@@ -74,6 +106,7 @@ src/
     hint.rs          guessing the user's next message
     usage.rs         token usage per reply
     client.rs        /responses streaming and /models against chatgpt.com/backend-api/codex
+    retry.rs         retrying failed requests: which failures, backoff, Retry-After
     sse.rs           server-sent events decoding
     models.rs        model list parsing
   mcp/
@@ -98,7 +131,10 @@ src/
     output.rs        tool results as text for the model and the chat
     shared.rs        the connected tools, copied for a sub-agent to call
   tools/
-    shell.rs         exec_command: runs a command in your login shell
+    shell.rs         exec_command: runs a command in your shell
+    shell_env/       shell snapshot: what ~/.zshrc or ~/.bashrc sets up, captured once
+                     per run (mod.rs: sharing it, wrapping commands; capture.rs:
+                     running the shell, turning its output into a script)
     patch.rs         apply_patch: parses and applies Codex-format patches
     files.rs         read_files, list_dir, grep_files: read-only, no approval
     image.rs         view_image: shows the model an image file, no approval
@@ -132,12 +168,18 @@ src/
     rules/words.rs   a command's words: past wrappers, git subcommands, options
     saved.rs         saved "always allow" rules per project folder: exact, prefix, MCP tool
     classifier.rs    Auto mode's model check: prompt, model choice, answer parsing
+  hooks/
+    mod.rs           hook events, what the model is told of a block or a note
+    config.rs        hooks.json: hooks by event, tool-name matchers, time limits
+    run.rs           running hooks: the shell, JSON on stdin, time limits, exit codes
   app/
     mod.rs           AgentApp: state, events, actions
     agent.rs         agent loop: model rounds, tool approval, results
     agent/auto.rs    Auto mode in the loop: rules, classifier requests, results
     agent/tasks.rs   background commands and sub-agents in the loop, task news turns
     agent/saved.rs   saving project rules from approval cards, running calls they cover
+    agent/hooks.rs   hooks in the loop: around tool calls, on sending, when a turn ends
+    hooks.rs         hooks.json as loaded, reading it again, opening it
     mcp.rs           MCP events, adding/editing/removing servers, sign-in, the config file
     mcp_form.rs      the add/edit server dialog's fields and checks
     settings_ui.rs   settings window, text size, export/import, notifications
@@ -147,6 +189,7 @@ src/
     workspace.rs     each chat's folder, approval shortcuts
     inspector.rs     gathers what the conversation info panel shows
     git_info.rs      git branch, changes and last commit of the chat's folder, off the UI thread
+    mentions.rs      the chat folder's files for the @ menu, listed off the UI thread; attaching on send
     composer_state.rs  prompt history, attachments, Esc to stop
     transcript.rs    edit, regenerate and branch
     checkpoints.rs   recording patches, reverting and rewinding turns, opening diffs
@@ -159,9 +202,10 @@ src/
     views/           login, header, sidebar, chat (+ chat/: find, buttons, time,
                      changes: review and revert on turns), diff (review and
                      revert dialogs),
-                     composer (+ skill_picker: the / menu), attachments,
+                     composer (+ skill_picker: the / and @ menus,
+                     file_picker: the @ menu's files), attachments,
                      context meter and panel, settings (+ skills_settings,
-                     mcp_settings, mcp_dialog),
+                     mcp_settings, mcp_dialog, settings/hooks),
                      plan (pinned list and transcript note), question card,
                      tasks (background task list above the composer),
                      inspector/ (conversation info panel: overview, context,
@@ -182,12 +226,40 @@ message box (**Ask before commands**) switches to Auto or Bypass mode; Bypass as
 confirmation first. In Bypass mode, commands run as soon as the model asks, are marked
 *auto-approved*, and the model is told approval is off. The mode lasts until you change it
 or quit; it is never saved, so every launch starts by asking. See
-[Auto mode](#auto-mode) for the middle ground. Commands run in your login shell (`$SHELL -lc`), from the chat's folder unless
+[Auto mode](#auto-mode) for the middle ground. Commands run in your shell, set up the way
+your terminal is (see [Shell environment](#shell-environment)), from the chat's folder unless
 the model picks another `workdir`, with no stdin and a 120-second timeout (the model may ask
 for up to 10 minutes). Their output shows in the chat as it arrives. The model sees up to 16 KB of output; longer output keeps its start
 and end. After 50 rounds of tool calls in a row a turn pauses, so it never runs on without
 you: **Continue** under the reply lets it go on for another 50 rounds (or just send a
 message). **Stop** ends the turn and kills any running command.
+
+## Shell environment
+
+A login shell (`$SHELL -lc`) reads ~/.zprofile or ~/.bash_profile but not ~/.zshrc or
+~/.bashrc, where nvm, pyenv, asdf, cargo, bun and the like usually add to PATH and set
+variables, and an app opened from the Finder starts with almost no environment. So once per
+launch, in the background, the app runs your shell as an interactive login shell
+(`$SHELL -lic`, with no terminal or stdin, stopped after 10 seconds) and has it write its
+environment variables, functions (not those starting with `_`) and zsh options to files;
+startup files' own output can't get mixed in. Those become a snapshot script in
+`<cache dir>/agent-rs/shell-snapshots/` (readable only by you, deleted when the app quits).
+Commands, interactive commands and local MCP servers then run as `$SHELL -c` after sourcing it,
+without reading startup files again, so they see the same PATH, variables and functions as
+your terminal. Variables that belong to one terminal (`PWD`, `SHLVL`, `TERM`, prompts,
+`TERM_PROGRAM`, Powerlevel10k's) are left out, and those the app sets for a command (an MCP
+server's `env`, a terminal's `TERM`) keep the app's values. Aliases are not loaded, and any
+the shell defines on its own (in ~/.zshenv) are removed: they are meant for typing, and
+`rm='rm -i'`, `cat=bat` or `ls=eza` would quietly change what the model's commands do.
+Functions that replace a shell builtin (zoxide's `cd`, for one) are left out for the same
+reason. Each
+reload writes a new snapshot file and deletes the one it replaces.
+
+Only zsh and bash are snapshotted. With another shell, or if the snapshot fails (the startup
+files take too long, exit, or replace the shell), commands run in a login shell as before.
+**Settings → Chats → Shell** turns it off (**Load shell startup files**), shows what was
+loaded, and reads the files again after you change them; the info panel's system row says
+the same on hover.
 
 ## Undo and diffs
 
@@ -315,11 +387,14 @@ macOS). It uses the `mcpServers` format other apps use, so entries can be pasted
 }
 ```
 
-**Local servers** (`command`) start through your login shell so PATH matches your terminal,
-from your home directory (or `cwd`). **Remote servers** (`url`) are reached over Streamable
+**Local servers** (`command`) start through your shell with the
+[shell snapshot](#shell-environment) (or a login shell without one) so PATH matches your
+terminal, from your home directory (or `cwd`). **Remote servers** (`url`) are reached over Streamable
 HTTP; `"type": "sse"` (or a server that turns the first POST down) uses the older HTTP+SSE
 transport. `${VAR}` (and `${VAR:-default}`) in a URL or header value is read from the
-environment, including your login shell's, so API keys needn't sit in the file. Each server
+environment a server would get: the shell snapshot's once it is ready (so a variable exported
+only in ~/.zshrc counts), else the app's own or your login shell's, so API keys needn't sit
+in the file. Each server
 gets 60 seconds to start; one that fails shows its error and blocks nothing. Unknown keys are
 ignored and kept when the app writes the file. Servers stop when the app quits, and remote
 sessions are ended.
@@ -407,6 +482,73 @@ marked *saved*. They live in `<config dir>/agent-rs/permissions.json`
   }
 }
 ```
+
+## Hooks
+
+Hooks are shell commands you set up to run at points in the agent loop, modeled on Claude
+Code's hooks. They live in `<config dir>/agent-rs/hooks.json`
+(`~/Library/Application Support/agent-rs/hooks.json` on macOS) and nowhere else: a project
+can't add any, so a cloned repository never gets to run commands this way.
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      { "matcher": "exec_command|apply_patch", "command": "~/bin/check-call.sh", "timeout_ms": 10000 }
+    ],
+    "PostToolUse": [{ "matcher": "apply_patch", "command": "cargo fmt --check 2>&1 | head -20" }],
+    "UserPromptSubmit": [{ "command": "git branch --show-current" }],
+    "Stop": [{ "command": "osascript -e 'display notification \"Reply finished\"'" }]
+  }
+}
+```
+
+Each `command` runs in your shell, set up like commands are (the [shell snapshot](#shell-environment),
+or `$SHELL -lc` without one; `cmd /C` on Windows), in the chat's
+folder, with the event as JSON on stdin: `hook_event_name`, `chat_id` and `cwd`; for tool
+events `tool_name`, `tool_input` (the call's arguments, or a freeform patch as text) and,
+once the call ran, `tool_response` (the result the model sees); `prompt` for
+UserPromptSubmit; `stop_reason` (`done`, `incomplete`, `failed` or `round_limit`) for Stop;
+and `agent_id` for a sub-agent's calls. A hook is stopped, with whatever it started, after
+`timeout_ms` (30 seconds by default, at most 10 minutes). Hooks for the same event run side
+by side. `matcher` picks tools by the function name the model calls (`exec_command`,
+`apply_patch`, `read_files`, `spawn_agent`, `mcp__<server>__<tool>`…): `|` separates
+names and `*` (or `.*`) matches any run of characters; without one a hook runs for every
+tool. `update_plan` and `ask_user` don't run hooks.
+
+- **PreToolUse** runs when a call arrives, before Auto mode, saved rules or the approval
+  card see it. Exit code 2 blocks the call: it never runs or asks, the model gets
+  `Blocked by hook: <stderr>` as its result, and its card shows the reason. Any other
+  ending lets it go on to approval as usual; exit 0 doesn't approve anything. It fails
+  open: a hook that times out, can't be started, is killed by a signal or exits with any
+  code other than 2 lets the call through to normal approval, so don't rely on one alone
+  to keep a command from running (in Auto mode or with a saved rule it then runs without
+  asking).
+- **PostToolUse** runs after a call ran, and the next round waits for it. What it prints
+  (with exit 0), or its stderr (with exit 2), is added to the result the model sees after a
+  `[PostToolUse hook]` line, up to 4 KB, and shows in the card's output.
+- **UserPromptSubmit** runs when you send a message (editing or regenerating one counts),
+  before the model sees it. What it prints is added to the message for the model in a
+  `<user-prompt-submit-hook>` block, saved with the chat but not shown. Exit code 2 blocks
+  the message and the hook's stderr is shown. A blocked message goes back in the message
+  box with the files you attached (a new chat it started goes away); if you opened another
+  chat meanwhile or typed something new, its text is shown with the reason instead. A
+  blocked edit or regenerate leaves the chat as it was before, and an edit's new text is
+  shown with the reason.
+- **Stop** runs when a reply ends, unless you stopped it. Nothing waits for it and its
+  output is ignored.
+
+Sub-agents run the PreToolUse and PostToolUse hooks for their own calls. A hook that fails
+to start, times out or exits with another code is logged to the app's log file (by event,
+place in the file and matcher; never its command or output, which may hold a token) and
+otherwise ignored, so a broken hook never stops a turn. A hook ends when its output closes,
+not only when its process exits: one that leaves a background process holding its stdout or
+stderr (`some-server &`) runs until its timeout, and what waits on it waits that long.
+Redirect a background process's output (`some-server >/dev/null 2>&1 &`) to avoid this. **Settings → Hooks** lists the hooks by event, opens the file (creating one with empty
+lists) and reloads it. The file is also read again before each message you send if it
+changed. Unknown events, unknown keys in an entry and empty commands are errors, shown on
+that page, and the hooks read before stay in use until the file is fixed. Hooks run as you,
+without approval, so only add commands you trust.
 
 ## Folders
 

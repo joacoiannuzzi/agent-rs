@@ -51,7 +51,8 @@ pub async fn run(
         Ok(pair) => pair,
         Err(e) => return fail(format!("Could not open a terminal: {e}")),
     };
-    let mut command = shell_command(&call.cmd);
+    let snapshot = super::shell_env::ensure().await;
+    let mut command = shell_command(&call.cmd, snapshot.as_deref());
     command.cwd(&dir);
     for (key, value) in ENV {
         command.env(key, value);
@@ -157,16 +158,29 @@ fn write_all(mut writer: Box<dyn Write + Send>, input: std::sync::mpsc::Receiver
     }
 }
 
+/// The user's shell running `cmd` after loading `snapshot`, keeping the
+/// variables `ENV` sets; or as a login shell without one.
 #[cfg(unix)]
-fn shell_command(cmd: &str) -> CommandBuilder {
-    let mut command = CommandBuilder::new(super::shell::user_shell());
-    command.arg("-lc");
-    command.arg(cmd);
-    command
+fn shell_command(cmd: &str, snapshot: Option<&super::shell_env::Snapshot>) -> CommandBuilder {
+    match snapshot {
+        Some(snapshot) => {
+            let mut command = CommandBuilder::new(&snapshot.shell);
+            let keep = ENV.map(|(name, _)| name);
+            command.arg("-c");
+            command.arg(snapshot.script(&keep, &super::shell_env::eval_line(cmd)));
+            command
+        }
+        None => {
+            let mut command = CommandBuilder::new(super::shell::user_shell());
+            command.arg("-lc");
+            command.arg(cmd);
+            command
+        }
+    }
 }
 
 #[cfg(windows)]
-fn shell_command(cmd: &str) -> CommandBuilder {
+fn shell_command(cmd: &str, _snapshot: Option<&super::shell_env::Snapshot>) -> CommandBuilder {
     let mut command = CommandBuilder::new("cmd");
     command.arg("/C");
     command.arg(cmd);

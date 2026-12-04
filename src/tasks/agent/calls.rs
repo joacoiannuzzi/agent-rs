@@ -7,6 +7,8 @@ use serde_json::Value;
 
 use super::{AgentJob, Update, extras, read_mode};
 use crate::codex::{ApiError, CodexClient};
+use crate::hooks::run as hook_run;
+use crate::hooks::{self, Event, PreOutcome};
 use crate::permissions::{CallKind, CallReview, PermissionMode, Verdict, classifier};
 use crate::skills;
 use crate::tools::files::{self, FileCall, FileOutput};
@@ -43,17 +45,47 @@ impl Call {
     }
 
     /// Runs the call (if allowed) and returns its output for the sub-agent:
-    /// text, or for `view_image` text and the image.
+    /// text, or for `view_image` text and the image. The user's PreToolUse
+    /// hooks may block it, and PostToolUse hooks may add a note.
     pub(super) async fn run(
         &self,
         client: &CodexClient,
         job: &AgentJob,
         on_update: &impl Fn(Update),
     ) -> Value {
-        if self.name == files::VIEW_IMAGE && !self.custom {
-            return self.view_image(job, on_update).await;
+        let pre = job.hooks.matching(Event::PreToolUse, &self.name);
+        if !pre.is_empty() {
+            let outcome =
+                hook_run::pre_tool_use(&pre, &job.hook_context, &self.name, &self.arguments).await;
+            if let PreOutcome::Block(reason) = outcome {
+                on_update(Update::Log(format!(
+                    "{} blocked by hook: {reason}",
+                    self.name
+                )));
+                return Value::String(hooks::blocked_result(&reason));
+            }
         }
-        Value::String(self.run_text(client, job, on_update).await)
+        let mut output = if self.name == files::VIEW_IMAGE && !self.custom {
+            self.view_image(job, on_update).await
+        } else {
+            Value::String(self.run_text(client, job, on_update).await)
+        };
+        let post = job.hooks.matching(Event::PostToolUse, &self.name);
+        if !post.is_empty() {
+            let result = output_text(&output);
+            let note = hook_run::post_tool_use(
+                &post,
+                &job.hook_context,
+                &self.name,
+                &self.arguments,
+                &result,
+            )
+            .await;
+            if let Some(note) = note {
+                add_note(&mut output, &note);
+            }
+        }
+        output
     }
 
     /// Runs any other call and returns what the sub-agent is told.
@@ -260,6 +292,31 @@ pub(super) async fn auto_check(
                 Err(decision.reason)
             }
         }
+    }
+}
+
+/// A call's output as text: the text itself, or the text part next to an image.
+fn output_text(output: &Value) -> String {
+    match output {
+        Value::String(text) => text.clone(),
+        Value::Array(parts) => parts
+            .iter()
+            .filter_map(|part| part["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
+/// Adds a PostToolUse hook's note to a call's output.
+fn add_note(output: &mut Value, note: &str) {
+    match output {
+        Value::String(text) => *text = hooks::with_note(text, note),
+        Value::Array(parts) => parts.push(serde_json::json!({
+            "type": "input_text",
+            "text": hooks::with_note("", note).trim_start(),
+        })),
+        _ => {}
     }
 }
 

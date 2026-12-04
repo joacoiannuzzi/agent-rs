@@ -33,6 +33,10 @@ pub struct Settings {
     /// Send the AGENTS.md and CLAUDE.md files that apply to a chat's folder
     /// to the model with the system prompt.
     pub project_instructions: bool,
+    /// Run commands and MCP servers with what the shell's startup files
+    /// (~/.zshrc, ~/.bashrc) set up, captured once per run; off runs them in
+    /// a login shell, which skips those files.
+    pub load_shell_startup: bool,
 }
 
 impl Default for Settings {
@@ -51,6 +55,7 @@ impl Default for Settings {
             disabled_skills: Vec::new(),
             classifier_model: None,
             project_instructions: true,
+            load_shell_startup: true,
         }
     }
 }
@@ -79,6 +84,15 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loads_shell_startup_files_by_default() {
+        assert!(Settings::default().load_shell_startup);
+        let old: Settings = serde_json::from_str("{}").unwrap();
+        assert!(old.load_shell_startup);
+        let off: Settings = serde_json::from_str(r#"{"load_shell_startup":false}"#).unwrap();
+        assert!(!off.load_shell_startup);
+    }
 
     #[test]
     fn remembers_recent_folders_newest_first() {

@@ -494,6 +494,7 @@ impl Tone {
 /// The call's state in the chat's words and colors.
 fn tool_state(run: &ToolRun) -> (String, Tone) {
     let (text, tone) = match run.state {
+        ToolState::HookCheck => ("Running hooks", Tone::Muted),
         ToolState::Pending => ("Needs approval", Tone::Accent),
         ToolState::Asking => ("Waiting for you", Tone::Accent),
         ToolState::Running => ("Running", Tone::Muted),
@@ -528,6 +529,7 @@ fn tool_state(run: &ToolRun) -> (String, Tone) {
             Some(code) => return (format!("Exit {code}"), Tone::Error),
             None => ("Stopped", Tone::Error),
         },
+        ToolState::Denied if run.blocked_by_hook() => ("Blocked by hook", Tone::Error),
         ToolState::Denied => ("Denied", Tone::Muted),
         ToolState::Cancelled => ("Not run", Tone::Muted),
         ToolState::Invalid => ("Invalid call", Tone::Error),

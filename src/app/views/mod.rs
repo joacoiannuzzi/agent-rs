@@ -6,6 +6,7 @@ pub mod composer;
 pub mod context_meter;
 pub mod context_panel;
 pub mod diff;
+pub mod file_picker;
 pub mod header;
 pub mod inspector;
 pub mod login;

@@ -9,6 +9,7 @@ use super::AgentApp;
 use super::state::Composer;
 use crate::chats::ChatId;
 use crate::codex::{HintRequest, hint_transcript};
+use crate::logging;
 
 /// The hint for one chat: waiting for an answer, or shown.
 #[derive(Default)]
@@ -108,7 +109,7 @@ impl AgentApp {
             // No clear next step: nothing to show.
             Ok(None) => {}
             // A hint is a nicety; nothing for the user to do.
-            Err(error) => eprintln!("Could not suggest a next message: {error}"),
+            Err(error) => logging::warn!("Could not suggest a next message: {error}"),
         }
     }
 

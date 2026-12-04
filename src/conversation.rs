@@ -31,6 +31,9 @@ pub enum Status {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ToolState {
+    /// Waiting for the user's PreToolUse hooks, before it can run or ask
+    /// for approval.
+    HookCheck,
     /// Waiting for the user to approve it.
     Pending,
     /// Waiting for the user to answer its question (`ask_user`).
@@ -115,10 +118,16 @@ pub struct ToolRun {
 }
 
 impl ToolRun {
+    /// Denied by a PreToolUse hook rather than by the user; `output` holds
+    /// the hook's reason (the user's denials leave it empty).
+    pub fn blocked_by_hook(&self) -> bool {
+        self.state == ToolState::Denied && !self.output.is_empty()
+    }
+
     pub fn is_open(&self) -> bool {
         matches!(
             self.state,
-            ToolState::Pending | ToolState::Asking | ToolState::Running
+            ToolState::HookCheck | ToolState::Pending | ToolState::Asking | ToolState::Running
         )
     }
 }
@@ -195,6 +204,10 @@ pub struct Message {
     /// background tasks (`<task-notification>`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub notice: bool,
+    /// What the UserPromptSubmit hooks added for the model when the user
+    /// sent this message (user messages only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hook_context: Option<String>,
     // Chats saved before messages had parts.
     #[serde(default, skip_serializing, rename = "text")]
     legacy_text: String,
@@ -213,6 +226,7 @@ impl Message {
             attachments: Vec::new(),
             created_at: now(),
             notice: false,
+            hook_context: None,
             legacy_text: String::new(),
             legacy_reasoning: String::new(),
         }
@@ -423,6 +437,15 @@ impl Conversation {
         }
     }
 
+    /// Records what the UserPromptSubmit hooks added to user message `index`.
+    pub fn set_hook_context(&mut self, index: usize, context: String) {
+        if let Some(message) = self.messages.get_mut(index)
+            && message.role == Role::User
+        {
+            message.hook_context = Some(context);
+        }
+    }
+
     pub fn start_reply(&mut self) {
         self.messages
             .push(Message::new(Role::Assistant, Vec::new(), Status::Streaming));
@@ -560,6 +583,28 @@ mod tests {
             task: None,
             image: None,
         })
+    }
+
+    #[test]
+    fn calls_waiting_for_hooks_are_open() {
+        let mut c = Conversation::default();
+        c.push_user("go".into());
+        c.start_reply();
+        let reply = c.streaming_reply().unwrap();
+        reply.parts.push(tool("call_1", ToolState::HookCheck, None));
+        assert!(reply.has_open_tools());
+        c.finish_reply(Status::Stopped);
+        let run = c.messages()[1].tools().next().unwrap();
+        assert_eq!(run.state, ToolState::Cancelled);
+        assert!(!run.blocked_by_hook());
+
+        let mut blocked = match tool("call_2", ToolState::Denied, Some("Blocked by hook: no")) {
+            Part::Tool(run) => run,
+            _ => unreachable!(),
+        };
+        assert!(!blocked.blocked_by_hook()); // The user's denials say nothing on the card.
+        blocked.output = "no".into();
+        assert!(blocked.blocked_by_hook());
     }
 
     #[test]

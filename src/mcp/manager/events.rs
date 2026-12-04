@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use super::McpManager;
 use super::tools::tools_of;
+use crate::logging;
 use crate::mcp::client::{Connection, ToolDef};
 use crate::mcp::server::{Server, ServerStatus};
 use crate::mcp::{LIST_TIMEOUT, McpEvent, McpOutput, StartError};
@@ -39,7 +40,7 @@ impl McpManager {
                     }
                 }
                 // The old list stays.
-                Err(e) => eprintln!("Could not list the tools of MCP server {server}: {e}"),
+                Err(e) => logging::warn!("Could not list the tools of MCP server {server}: {e}"),
             },
             McpEvent::Closed {
                 generation,
@@ -60,7 +61,10 @@ impl McpManager {
                             entry.challenge = challenge;
                             ServerStatus::NeedsSignIn
                         }
-                        None => ServerStatus::Failed(reason),
+                        None => {
+                            logging::warn!("MCP server {server} disconnected: {reason}");
+                            ServerStatus::Failed(reason)
+                        }
                     };
                     entry.signed_in = signed_in;
                     entry.connection = None;
@@ -88,6 +92,7 @@ impl McpManager {
                 match result {
                     Ok(()) => self.restart(&server),
                     Err(error) => {
+                        logging::warn!("Sign-in to MCP server {server} failed: {error}");
                         entry.status = ServerStatus::NeedsSignIn;
                         entry.sign_in_error = Some(error);
                     }
@@ -119,7 +124,10 @@ impl McpManager {
                         entry.challenge = challenge;
                         entry.status = ServerStatus::NeedsSignIn;
                     }
-                    (Some(reason), None) => entry.status = ServerStatus::Failed(reason),
+                    (Some(reason), None) => {
+                        logging::warn!("MCP server {name} closed while starting: {reason}");
+                        entry.status = ServerStatus::Failed(reason);
+                    }
                     (None, _) => {
                         entry.status = ServerStatus::Connected;
                         entry.connection = Some(connection);
@@ -138,6 +146,7 @@ impl McpManager {
                 }
             }
             Err(StartError::Failed(error)) => {
+                logging::warn!("MCP server {name} could not start: {error}");
                 entry.status = ServerStatus::Failed(error);
                 self.auto_sign_in.remove(name);
             }

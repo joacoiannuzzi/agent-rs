@@ -7,6 +7,7 @@ use super::hint::{HINT_PROMPT, HintRequest, clean_hint};
 use super::input::message_item;
 use super::limits::{self, LimitsObserver, RateLimits};
 use super::models::{ModelInfo, parse_models};
+use super::retry::{self, Attempts, Failure, RetryPolicy};
 use super::sse::{self, SseDecoder, StreamEvent};
 use super::title::{TITLE_CONTEXT_CHARS, TITLE_PROMPT, TitleRequest, clean_title, clip};
 use crate::auth::{AuthError, AuthStore, Credentials, ORIGINATOR};
@@ -84,6 +85,8 @@ pub struct CodexClient {
     session_id: String,
     /// Told the plan's usage limits whenever a response reports them.
     on_limits: Option<LimitsObserver>,
+    /// How failed requests are tried again.
+    retry: RetryPolicy,
 }
 
 impl CodexClient {
@@ -98,7 +101,15 @@ impl CodexClient {
             base_url: base_url.trim_end_matches('/').to_owned(),
             session_id: new_session_id(),
             on_limits: None,
+            retry: RetryPolicy::default(),
         }
+    }
+
+    /// Tries failed requests again as `policy` says, instead of the default.
+    #[cfg(test)]
+    pub fn with_retry_policy(mut self, policy: RetryPolicy) -> Self {
+        self.retry = policy;
+        self
     }
 
     /// Calls `observer` with the plan's usage limits from every response
@@ -110,9 +121,16 @@ impl CodexClient {
 
     pub async fn list_models(&self) -> Result<Vec<ModelInfo>, ApiError> {
         let url = format!("{}/models?client_version={CLIENT_VERSION}", self.base_url);
-        let resp = self
-            .send(|creds| self.authorize(self.http.get(&url), creds))
-            .await?;
+        let mut attempts = Attempts::new(self.retry);
+        let resp = loop {
+            match self
+                .send(|creds| self.authorize(self.http.get(&url), creds))
+                .await
+            {
+                Ok(resp) => break resp,
+                Err(failure) => tokio::time::sleep(attempts.next(failure)?.delay).await,
+            }
+        };
         let body: Value = resp
             .json()
             .await
@@ -246,12 +264,39 @@ impl CodexClient {
         Ok(text)
     }
 
-    /// Posts a Responses request and feeds its events to `on_event` until a terminal one.
+    /// Posts a Responses request and feeds its events to `on_event` until a
+    /// terminal one. A try that fails before any output is repeated as the
+    /// retry policy allows, announced with `StreamEvent::Retrying`; once
+    /// output has reached `on_event`, a failure ends the request, so nothing
+    /// is sent twice. Dropping the future stops the waits too.
     async fn stream(
         &self,
         body: &Value,
         mut on_event: impl FnMut(StreamEvent),
     ) -> Result<(), ApiError> {
+        let mut attempts = Attempts::new(self.retry);
+        loop {
+            let failure = match self.stream_once(body, &mut on_event).await {
+                Ok(()) => return Ok(()),
+                Err(failure) => failure,
+            };
+            let next = attempts.next(failure)?;
+            on_event(StreamEvent::Retrying {
+                attempt: next.attempt,
+                of: next.of,
+                reason: next.reason,
+            });
+            tokio::time::sleep(next.delay).await;
+        }
+    }
+
+    /// One try at a streamed reply. Its failure may be retried only while
+    /// no output has reached `on_event`.
+    async fn stream_once(
+        &self,
+        body: &Value,
+        on_event: &mut impl FnMut(StreamEvent),
+    ) -> Result<(), Failure> {
         let url = format!("{}/responses", self.base_url);
         let resp = self
             .send(|creds| {
@@ -260,34 +305,19 @@ impl CodexClient {
                     .json(body)
             })
             .await?;
-
-        let mut decoder = SseDecoder::default();
-        let mut handle = |payload: String| -> Result<bool, ApiError> {
-            let mut done = false;
-            for event in sse::parse_payload(&payload).map_err(ApiError::Message)? {
-                done |= event.is_terminal();
-                on_event(event);
+        let mut delivered = false;
+        let result = read_events(resp, &mut |event| {
+            delivered |= event.is_output();
+            on_event(event);
+        })
+        .await;
+        result.map_err(|failure| {
+            if delivered {
+                Failure::fatal(failure.error)
+            } else {
+                failure
             }
-            Ok(done)
-        };
-
-        let mut stream = resp.bytes_stream();
-        while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(|e| ApiError::Message(format!("Connection lost: {e}")))?;
-            for payload in decoder.push(&chunk) {
-                if handle(payload)? {
-                    return Ok(());
-                }
-            }
-        }
-        if let Some(payload) = decoder.finish()
-            && handle(payload)?
-        {
-            return Ok(());
-        }
-        Err(ApiError::Message(
-            "The connection closed before the reply finished.".into(),
-        ))
+        })
     }
 
     /// `chat` requests ask for reasoning summaries and the encrypted reasoning
@@ -333,18 +363,19 @@ impl CodexClient {
             .header("session_id", &self.session_id)
     }
 
-    /// Sends a request, refreshing the session and retrying once on 401.
+    /// Sends a request once, refreshing the session and sending it again on
+    /// 401. The failure says whether another try may help.
     async fn send(
         &self,
         build: impl Fn(&Credentials) -> RequestBuilder,
-    ) -> Result<Response, ApiError> {
+    ) -> Result<Response, Failure> {
         let mut creds = self.auth.credentials(false).await?;
-        let mut retried = false;
+        let mut refreshed = false;
         loop {
-            let resp = build(&creds)
-                .send()
-                .await
-                .map_err(|e| ApiError::Message(format!("Could not reach ChatGPT: {e}")))?;
+            let resp = build(&creds).send().await.map_err(|e| Failure {
+                retry: retry::retry_send_error(&e),
+                error: ApiError::Message(format!("Could not reach ChatGPT: {e}")),
+            })?;
             if let Some(observer) = &self.on_limits
                 && let Some(limits) = RateLimits::from_headers(resp.headers(), limits::now())
             {
@@ -355,19 +386,62 @@ impl CodexClient {
                 return Ok(resp);
             }
             if status == StatusCode::UNAUTHORIZED {
-                if !retried {
-                    retried = true;
+                if !refreshed {
+                    refreshed = true;
                     creds = self.auth.credentials(true).await?;
                     continue;
                 }
-                return Err(ApiError::SignedOut(
+                return Err(Failure::fatal(ApiError::SignedOut(
                     "ChatGPT rejected the session. Sign in again.".into(),
-                ));
+                )));
             }
+            let headers = resp.headers().clone();
             let body = resp.text().await.unwrap_or_default();
-            return Err(ApiError::Message(describe_http_error(status, &body)));
+            return Err(Failure {
+                retry: retry::retry_for_status(status, &headers, &body, limits::now()),
+                error: ApiError::Message(describe_http_error(status, &body)),
+            });
         }
     }
+}
+
+/// Feeds a response's events to `on_event` until a terminal one. A dropped
+/// connection may be retried; an error the server reports in the stream
+/// may not.
+async fn read_events(
+    resp: Response,
+    on_event: &mut impl FnMut(StreamEvent),
+) -> Result<(), Failure> {
+    let mut decoder = SseDecoder::default();
+    let mut handle = |payload: String| -> Result<bool, Failure> {
+        let mut done = false;
+        let events = sse::parse_payload(&payload)
+            .map_err(|error| Failure::fatal(ApiError::Message(error)))?;
+        for event in events {
+            done |= event.is_terminal();
+            on_event(event);
+        }
+        Ok(done)
+    };
+
+    let mut stream = resp.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk
+            .map_err(|e| Failure::transient(ApiError::Message(format!("Connection lost: {e}"))))?;
+        for payload in decoder.push(&chunk) {
+            if handle(payload)? {
+                return Ok(());
+            }
+        }
+    }
+    if let Some(payload) = decoder.finish()
+        && handle(payload)?
+    {
+        return Ok(());
+    }
+    Err(Failure::transient(ApiError::Message(
+        "The connection closed before the reply finished.".into(),
+    )))
 }
 
 /// Random id grouping this app run's requests, so the backend can reuse its prompt cache.
@@ -401,13 +475,42 @@ fn describe_http_error(status: StatusCode, body: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
+    use std::time::Duration;
 
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
     use super::*;
     use crate::auth::tokens_for_tests;
+
+    /// Reads one raw request, up to the end of its body (per Content-Length).
+    async fn read_request(sock: &mut tokio::net::TcpStream) -> String {
+        let mut buf = vec![0u8; 65536];
+        let mut request = Vec::new();
+        loop {
+            let n = sock.read(&mut buf).await.unwrap();
+            request.extend_from_slice(&buf[..n]);
+            let text = String::from_utf8_lossy(&request).to_string();
+            if let Some(split) = text.find("\r\n\r\n") {
+                let len = text
+                    .lines()
+                    .find_map(|l| {
+                        l.to_ascii_lowercase()
+                            .strip_prefix("content-length:")
+                            .map(|v| v.trim().parse::<usize>().unwrap())
+                    })
+                    .unwrap_or(0);
+                if request.len() >= split + 4 + len {
+                    return text;
+                }
+            }
+            if n == 0 {
+                return text;
+            }
+        }
+    }
 
     /// Serves one canned response and hands back the raw request it received.
     async fn serve_once(
@@ -420,31 +523,7 @@ mod tests {
         let (tx, rx) = tokio::sync::oneshot::channel();
         tokio::spawn(async move {
             let (mut sock, _) = listener.accept().await.unwrap();
-            let mut buf = vec![0u8; 65536];
-            let mut request = Vec::new();
-            // Read until the full body (per Content-Length) has arrived.
-            loop {
-                let n = sock.read(&mut buf).await.unwrap();
-                request.extend_from_slice(&buf[..n]);
-                let text = String::from_utf8_lossy(&request).to_string();
-                if let Some(split) = text.find("\r\n\r\n") {
-                    let len = text
-                        .lines()
-                        .find_map(|l| {
-                            l.to_ascii_lowercase()
-                                .strip_prefix("content-length:")
-                                .map(|v| v.trim().parse::<usize>().unwrap())
-                        })
-                        .unwrap_or(0);
-                    if request.len() >= split + 4 + len {
-                        break;
-                    }
-                }
-                if n == 0 {
-                    break;
-                }
-            }
-            let _ = tx.send(String::from_utf8_lossy(&request).to_string());
+            let _ = tx.send(read_request(&mut sock).await);
             let head = format!(
                 "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nConnection: close\r\n\r\n"
             );
@@ -457,10 +536,60 @@ mod tests {
         (format!("http://{addr}"), rx)
     }
 
+    /// Serves `replies` (whole raw HTTP responses) one per connection, in
+    /// order; the counter says how many requests arrived.
+    async fn serve_each(replies: Vec<String>) -> (String, Arc<AtomicUsize>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let count = Arc::new(AtomicUsize::new(0));
+        let seen = count.clone();
+        tokio::spawn(async move {
+            for reply in replies {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                read_request(&mut sock).await;
+                seen.fetch_add(1, Ordering::SeqCst);
+                sock.write_all(reply.as_bytes()).await.unwrap();
+                sock.flush().await.unwrap();
+            }
+        });
+        (format!("http://{addr}"), count)
+    }
+
+    /// A raw HTTP response that closes the connection after `body`.
+    fn reply(status: &str, headers: &str, body: &str) -> String {
+        format!("HTTP/1.1 {status}\r\n{headers}Connection: close\r\n\r\n{body}")
+    }
+
+    fn sse_reply(body: &str) -> String {
+        reply("200 OK", "Content-Type: text/event-stream\r\n", body)
+    }
+
+    const HELLO: &str = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Hello\"}\n\n\
+data: {\"type\":\"response.completed\",\"response\":{}}\n\n";
+
+    fn chat() -> ChatRequest {
+        ChatRequest {
+            model: "m".into(),
+            effort: None,
+            input: vec![],
+            tools: vec![],
+            parallel_tool_calls: false,
+            environment: String::new(),
+        }
+    }
+
+    /// Retries wait a millisecond or so, to keep the tests quick.
+    fn fast_retries() -> RetryPolicy {
+        RetryPolicy {
+            base_delay: Duration::from_millis(1),
+            ..RetryPolicy::default()
+        }
+    }
+
     fn client(base: &str) -> CodexClient {
         let http = reqwest::Client::new();
         let auth = AuthStore::in_memory(http.clone(), tokens_for_tests("acct_42"));
-        CodexClient::with_base_url(http, auth, base)
+        CodexClient::with_base_url(http, auth, base).with_retry_policy(fast_retries())
     }
 
     #[tokio::test]
@@ -734,5 +863,177 @@ mod tests {
         assert_eq!(body["input"][0]["content"][0]["text"], TITLE_PROMPT);
         assert_eq!(body["input"][2]["role"], "assistant");
         assert_eq!(body["reasoning"], json!({ "effort": "low" }));
+    }
+
+    #[tokio::test]
+    async fn retries_server_errors_and_dropped_streams_before_output() {
+        let (base, requests) = serve_each(vec![
+            reply("503 Service Unavailable", "Retry-After: 0\r\n", "busy"),
+            reply(
+                "429 Too Many Requests",
+                "",
+                r#"{"error":{"type":"rate_limit_exceeded","message":"Slow down"}}"#,
+            ),
+            // The connection drops before any output.
+            sse_reply("data: {\"type\":\"response.created\"}\n\n"),
+            sse_reply(HELLO),
+        ])
+        .await;
+        let mut events = Vec::new();
+        client(&base)
+            .stream_chat(chat(), |e| events.push(e))
+            .await
+            .unwrap();
+        assert_eq!(requests.load(Ordering::SeqCst), 4);
+        assert_eq!(
+            events,
+            vec![
+                StreamEvent::Retrying {
+                    attempt: 2,
+                    of: 5,
+                    reason: "busy (HTTP 503)".into(),
+                },
+                StreamEvent::Retrying {
+                    attempt: 3,
+                    of: 5,
+                    reason: "Slow down (HTTP 429)".into(),
+                },
+                StreamEvent::Retrying {
+                    attempt: 4,
+                    of: 5,
+                    reason: "The connection closed before the reply finished.".into(),
+                },
+                StreamEvent::Text("Hello".into()),
+                StreamEvent::Completed,
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn does_not_retry_once_output_arrived() {
+        let (base, requests) = serve_each(vec![
+            sse_reply("data: {\"type\":\"response.output_text.delta\",\"delta\":\"Hel\"}\n\n"),
+            sse_reply(HELLO),
+        ])
+        .await;
+        let mut events = Vec::new();
+        let err = client(&base)
+            .stream_chat(chat(), |e| events.push(e))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, ApiError::Message(m) if m.contains("closed before the reply finished")),
+            "{err:?}"
+        );
+        assert_eq!(events, vec![StreamEvent::Text("Hel".into())]);
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn gives_up_after_the_last_attempt() {
+        let failure = || reply("500 Internal Server Error", "", "oops");
+        let (base, requests) = serve_each(vec![failure(), failure(), failure()]).await;
+        let policy = RetryPolicy {
+            max_attempts: 3,
+            ..fast_retries()
+        };
+        let mut retries = 0;
+        let err = client(&base)
+            .with_retry_policy(policy)
+            .stream_chat(chat(), |e| {
+                retries += usize::from(matches!(e, StreamEvent::Retrying { .. }))
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, ApiError::Message(m) if m == "oops (HTTP 500)"),
+            "{err:?}"
+        );
+        assert_eq!((retries, requests.load(Ordering::SeqCst)), (2, 3));
+    }
+
+    #[tokio::test]
+    async fn does_not_retry_bad_requests() {
+        let (base, requests) =
+            serve_each(vec![reply("400 Bad Request", "", "nope"), sse_reply(HELLO)]).await;
+        let err = client(&base).stream_chat(chat(), |_| {}).await.unwrap_err();
+        assert!(
+            matches!(&err, ApiError::Message(m) if m == "nope (HTTP 400)"),
+            "{err:?}"
+        );
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn retries_unreachable_servers() {
+        // Nothing listens on the port the first time.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        drop(listener);
+        let policy = RetryPolicy {
+            max_attempts: 2,
+            ..fast_retries()
+        };
+        let mut events = Vec::new();
+        let err = client(&base)
+            .with_retry_policy(policy)
+            .stream_chat(chat(), |e| events.push(e))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, ApiError::Message(m) if m.starts_with("Could not reach ChatGPT")),
+            "{err:?}"
+        );
+        assert!(
+            matches!(
+                &events[..],
+                [StreamEvent::Retrying {
+                    attempt: 2,
+                    of: 2,
+                    ..
+                }]
+            ),
+            "{events:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn stops_waiting_when_dropped() {
+        let (base, requests) = serve_each(vec![
+            reply("503 Service Unavailable", "Retry-After: 30\r\n", ""),
+            sse_reply(HELLO),
+        ])
+        .await;
+        let client = client(&base);
+        let started = std::time::Instant::now();
+        let mut retrying = false;
+        let outcome = tokio::time::timeout(
+            Duration::from_millis(300),
+            client.stream_chat(chat(), |e| {
+                retrying |= matches!(e, StreamEvent::Retrying { .. })
+            }),
+        )
+        .await;
+        // The future was dropped mid-wait, long before the server's 30 seconds.
+        assert!(outcome.is_err());
+        assert!(retrying);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn retries_listing_models() {
+        let (base, requests) = serve_each(vec![
+            reply("502 Bad Gateway", "", ""),
+            reply(
+                "200 OK",
+                "Content-Type: application/json\r\n",
+                "{\"models\":[{\"slug\":\"gpt-x\",\"display_name\":\"GPT X\"}]}",
+            ),
+        ])
+        .await;
+        let models = client(&base).list_models().await.unwrap();
+        assert_eq!(models[0].display_name, "GPT X");
+        assert_eq!(requests.load(Ordering::SeqCst), 2);
     }
 }

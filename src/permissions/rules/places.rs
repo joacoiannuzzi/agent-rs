@@ -44,7 +44,9 @@ impl Places {
         if word.expands && path.to_string_lossy().contains('$') {
             return None;
         }
-        let path = if path.is_absolute() {
+        // A rooted path such as `/etc/hosts` doesn't depend on the command's
+        // folder, even on Windows, where it has no drive and isn't absolute.
+        let path = if path.has_root() {
             path
         } else {
             self.dir.as_ref()?.join(path)

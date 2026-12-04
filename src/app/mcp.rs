@@ -9,6 +9,7 @@ use super::mcp_form::{AuthChoice, McpDialog, McpForm};
 use super::settings_ui::Section;
 use crate::conversation::{ToolKind, ToolRun, ToolState};
 use crate::fs_util::write_private;
+use crate::logging;
 use crate::mcp::edit::{self, ServerEntry};
 use crate::mcp::{McpEvent, ServerStatus, config};
 
@@ -146,7 +147,7 @@ impl AgentApp {
         if let Some(original) = original.filter(|original| *original != name)
             && let Err(e) = mcp.auth().rename(&original, &name)
         {
-            eprintln!("Could not save MCP sign-ins: {e}");
+            logging::error!("Could not save MCP sign-ins: {e}");
         }
         let signed_in = mcp.server(&name).is_some_and(|s| s.signed_in);
         if sign_in && !signed_in {
@@ -192,7 +193,7 @@ impl AgentApp {
             return self.alert("Couldn't remove the server", e);
         }
         if let Err(e) = self.backend.mcp().auth().forget(name) {
-            eprintln!("Could not save MCP sign-ins: {e}");
+            logging::error!("Could not save MCP sign-ins: {e}");
         }
     }
 
@@ -247,7 +248,7 @@ impl AgentApp {
 
 /// Opens `path` with the system's default app; `select` shows it selected
 /// in its folder instead (on macOS and Windows).
-fn open(path: &Path, select: bool) -> std::io::Result<()> {
+pub(super) fn open(path: &Path, select: bool) -> std::io::Result<()> {
     let mut command = if cfg!(target_os = "macos") {
         let mut command = std::process::Command::new("open");
         if select {

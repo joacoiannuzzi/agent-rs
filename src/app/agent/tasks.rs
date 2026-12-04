@@ -228,7 +228,7 @@ which returns what it prints next; read it with `{}` and stop it with `{}`. A \
             Err(error) => return self.finish_task_call(call_id, None, false, error.clone(), error),
         };
         let chat = self.chats.get(&chat_id);
-        let job = AgentJob {
+        let mut job = AgentJob {
             model: model.slug.clone(),
             effort: effort.clone(),
             freeform_apply_patch: model.freeform_apply_patch,
@@ -250,6 +250,12 @@ which returns what it prints next; read it with `{}` and stop it with `{}`. A \
             max_rounds: call.rounds(),
             classifier: self.classifier_model().cloned(),
             user_messages: self.recent_user_messages(&chat_id),
+            hooks: self.hooks.config.clone(),
+            hook_context: crate::hooks::HookContext {
+                chat_id: chat_id.clone(),
+                folder: workdir.to_owned(),
+                agent: None,
+            },
         };
         let waiting = (!call.run_in_background).then(|| call_id.to_owned());
         let id = self.tasks.start(
@@ -266,6 +272,7 @@ which returns what it prints next; read it with `{}` and stop it with `{}`. A \
                 None => model.display_name.clone(),
             });
         }
+        job.hook_context.agent = Some(id.clone());
         self.backend.start_agent(id.clone(), job);
         if call.run_in_background {
             let result = format!(
@@ -476,18 +483,14 @@ which returns what it prints next; read it with `{}` and stop it with `{}`. A \
         result: String,
         output: String,
     ) {
-        self.update_tool(call_id, |run| {
-            if run.state == crate::conversation::ToolState::Running {
-                run.state = crate::conversation::ToolState::Finished;
-                run.exit_code = Some(if ok { 0 } else { 1 });
-                run.result = Some(result);
-                run.output = output;
-                if task.is_some() {
-                    run.task = task;
-                }
+        self.finish_tool(call_id, |run| {
+            run.exit_code = Some(if ok { 0 } else { 1 });
+            run.result = Some(result);
+            run.output = output;
+            if task.is_some() {
+                run.task = task;
             }
         });
-        self.advance_turn();
     }
 
     /// Puts news of ended background tasks before a message about to be sent

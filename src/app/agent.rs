@@ -4,6 +4,7 @@
 //! when a round calls no tools.
 
 mod auto;
+mod hooks;
 pub(in crate::app) mod saved;
 mod tasks;
 
@@ -14,6 +15,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use super::AgentApp;
+use super::views::chat::Reconnecting;
 use crate::attachment::Attachment;
 use crate::codex::{ChatRequest, StreamEvent, TitleRequest, conversation_input};
 use crate::conversation::{
@@ -45,6 +47,8 @@ impl AgentApp {
     pub(super) fn send_with_attachments(&mut self, text: String, attachments: Vec<Attachment>) {
         let (text, attachments) = self.expand_skill_command(text, attachments);
         let text = text.trim().to_owned();
+        // An answer to a waiting question keeps its `@path`s as plain text:
+        // attaching them would stop the turn and cancel the question.
         if self.answer_with_message(&text, &attachments) {
             return;
         }
@@ -54,10 +58,13 @@ impl AgentApp {
         {
             return;
         }
+        let attachments = self.attach_mentioned_files(&text, attachments);
         // One turn runs at a time: sending here stops a turn in another chat.
         self.stop_turn();
         self.hint.clear();
 
+        // Whether this send makes the chat, so a blocking hook may remove it again.
+        let created = !matches!(&self.current, Some(id) if self.chats.get(id).is_some());
         let id = match &self.current {
             Some(id) if self.chats.get(id).is_some() => id.clone(),
             _ => self.create_chat(match attachments.first() {
@@ -69,6 +76,7 @@ impl AgentApp {
         let Some(chat) = self.chats.get_mut(&id) else {
             return;
         };
+        let prompt = text.clone();
         chat.conversation.push_user_with(text, attachments);
         chat.conversation.start_reply();
         self.chats.touch(&id);
@@ -77,6 +85,11 @@ impl AgentApp {
         self.current = Some(id.clone());
         self.streaming = Some(id.clone());
         self.rounds = 0;
+        // Edits to hooks.json apply from the next message.
+        self.hooks.refresh();
+        if self.start_prompt_hooks(&id, &prompt, created) {
+            return; // The turn goes on once they're done.
+        }
         if !self.compact_before_send(&id) {
             self.request_round(&id);
         }
@@ -104,6 +117,7 @@ impl AgentApp {
     }
 
     pub(super) fn on_stream_event(&mut self, event: StreamEvent) {
+        self.reconnecting = None;
         match event {
             StreamEvent::Text(delta) => {
                 if let Some(reply) = self.streaming_reply() {
@@ -123,10 +137,15 @@ impl AgentApp {
                 }
             }
             StreamEvent::Item(item) => {
-                let run = tool_run_from(&item).map(|run| self.check_mcp_call(run));
-                let mcp_read_only = run.as_ref().is_some_and(|run| {
-                    run.kind == ToolKind::Mcp && self.backend.mcp().is_read_only(&run.name)
-                });
+                let mut run = tool_run_from(&item).map(|run| self.check_mcp_call(run));
+                // The user's PreToolUse hooks see a call before anything else does.
+                let hooked = run
+                    .as_mut()
+                    .filter(|run| self.needs_pre_tool_hooks(run))
+                    .map(|run| {
+                        run.state = ToolState::HookCheck;
+                        run.clone()
+                    });
                 let mut pending = None;
                 let mut ui_call = None;
                 if let Some(reply) = self.streaming_reply() {
@@ -135,7 +154,7 @@ impl AgentApp {
                     }
                     if let Some(run) = run {
                         if run.state == ToolState::Pending {
-                            pending = Some((run.call_id.clone(), run.kind));
+                            pending = Some(run.call_id.clone());
                         }
                         if matches!(run.kind, ToolKind::Plan | ToolKind::Ask) {
                             ui_call = Some(run.clone());
@@ -147,29 +166,11 @@ impl AgentApp {
                 if let Some(run) = ui_call {
                     self.open_ui_tool(&run);
                 }
-                // Whether a call runs now or waits for the user.
-                match pending {
-                    // Reading never needs approval, nor do MCP tools that say they
-                    // only read. Sub-agents get their own calls checked, and
-                    // reading or stopping tasks changes nothing the model didn't start.
-                    Some((call_id, ToolKind::Read | ToolKind::Agent | ToolKind::Task)) => {
-                        self.run_tool(&call_id, false)
-                    }
-                    Some((call_id, ToolKind::Mcp)) if mcp_read_only => {
-                        self.run_tool(&call_id, false)
-                    }
-                    Some((call_id, _)) if self.permission_mode == PermissionMode::Bypass => {
-                        self.run_tool(&call_id, true)
-                    }
-                    Some((call_id, kind)) => {
-                        if matches!(kind, ToolKind::Shell | ToolKind::Mcp | ToolKind::Input) {
-                            self.run_allowed_tools();
-                        }
-                        if self.permission_mode == PermissionMode::Auto {
-                            self.review_tool(&call_id);
-                        }
-                    }
-                    None => {}
+                if let Some(run) = hooked {
+                    self.start_pre_tool_hooks(&run);
+                }
+                if let Some(call_id) = pending {
+                    self.route_call(&call_id);
                 }
             }
             StreamEvent::Usage(usage) => self.on_usage(usage),
@@ -180,6 +181,47 @@ impl AgentApp {
             StreamEvent::Incomplete(reason) => {
                 self.backend.finish_chat();
                 self.finish_stream(Status::Incomplete(reason));
+            }
+            StreamEvent::Retrying {
+                attempt,
+                of,
+                reason,
+            } => {
+                self.reconnecting = Some(Reconnecting {
+                    attempt,
+                    of,
+                    reason,
+                })
+            }
+        }
+    }
+
+    /// Decides whether a call waiting for approval runs now, is checked by
+    /// Auto mode, or waits for the user.
+    fn route_call(&mut self, call_id: &str) {
+        let Some((kind, name)) = self
+            .streaming_reply()
+            .and_then(|reply| reply.tool_mut(call_id))
+            .filter(|run| run.state == ToolState::Pending)
+            .map(|run| (run.kind, run.name.clone()))
+        else {
+            return;
+        };
+        let mcp_read_only = kind == ToolKind::Mcp && self.backend.mcp().is_read_only(&name);
+        match kind {
+            // Reading never needs approval, nor do MCP tools that say they
+            // only read. Sub-agents get their own calls checked, and
+            // reading or stopping tasks changes nothing the model didn't start.
+            ToolKind::Read | ToolKind::Agent | ToolKind::Task => self.run_tool(call_id, false),
+            ToolKind::Mcp if mcp_read_only => self.run_tool(call_id, false),
+            _ if self.permission_mode == PermissionMode::Bypass => self.run_tool(call_id, true),
+            _ => {
+                if matches!(kind, ToolKind::Shell | ToolKind::Mcp | ToolKind::Input) {
+                    self.run_allowed_tools();
+                }
+                if self.permission_mode == PermissionMode::Auto {
+                    self.review_tool(call_id);
+                }
             }
         }
     }
@@ -383,57 +425,58 @@ impl AgentApp {
     }
 
     pub(super) fn on_tool_finished(&mut self, call_id: &str, output: ShellOutput) {
-        self.update_tool(call_id, |run| {
-            if run.state == ToolState::Running {
-                run.state = ToolState::Finished;
-                // A command that timed out keeps what it printed before it was stopped.
-                run.output = if output.timed_out && !run.output.is_empty() {
-                    format!("{}\n\n{}", run.output.trim_end(), output.for_display())
-                } else {
-                    output.for_display()
-                };
-                run.exit_code = output.exit_code;
-                run.result = Some(output.for_model());
-            }
+        self.finish_tool(call_id, |run| {
+            // A command that timed out keeps what it printed before it was stopped.
+            run.output = if output.timed_out && !run.output.is_empty() {
+                format!("{}\n\n{}", run.output.trim_end(), output.for_display())
+            } else {
+                output.for_display()
+            };
+            run.exit_code = output.exit_code;
+            run.result = Some(output.for_model());
         });
-        self.advance_turn();
     }
 
     pub(super) fn on_patch_finished(&mut self, call_id: &str, output: PatchOutput) {
         self.record_patch(call_id, &output.changes);
-        self.update_tool(call_id, |run| {
-            if run.state == ToolState::Running {
-                run.state = ToolState::Finished;
-                run.exit_code = Some(if output.success { 0 } else { 1 });
-                run.result = Some(output.for_model());
-                run.output = output.summary;
-            }
+        self.finish_tool(call_id, |run| {
+            run.exit_code = Some(if output.success { 0 } else { 1 });
+            run.result = Some(output.for_model());
+            run.output = output.summary;
         });
-        self.advance_turn();
     }
 
     pub(super) fn on_file_tool_finished(&mut self, call_id: &str, output: FileOutput) {
-        self.update_tool(call_id, |run| {
-            if run.state == ToolState::Running {
-                run.state = ToolState::Finished;
-                run.exit_code = Some(if output.ok { 0 } else { 1 });
-                run.result = Some(output.for_model());
-                run.output = output.for_display();
-                run.image = output.image.clone().map(Box::new);
-            }
+        self.finish_tool(call_id, |run| {
+            run.exit_code = Some(if output.ok { 0 } else { 1 });
+            run.result = Some(output.for_model());
+            run.output = output.for_display();
+            run.image = output.image.clone().map(Box::new);
         });
-        self.advance_turn();
     }
 
     pub(super) fn on_mcp_tool_finished(&mut self, call_id: &str, output: McpOutput) {
+        self.finish_tool(call_id, |run| {
+            run.exit_code = Some(if output.ok { 0 } else { 1 });
+            run.result = Some(output.for_model());
+            run.output = output.for_display();
+        });
+    }
+
+    /// Ends a running call with what `update` records, starts the
+    /// PostToolUse hooks that match it, and moves the turn on.
+    fn finish_tool(&mut self, call_id: &str, update: impl FnOnce(&mut ToolRun)) {
+        let mut finished = None;
         self.update_tool(call_id, |run| {
             if run.state == ToolState::Running {
                 run.state = ToolState::Finished;
-                run.exit_code = Some(if output.ok { 0 } else { 1 });
-                run.result = Some(output.for_model());
-                run.output = output.for_display();
+                update(run);
+                finished = Some(run.clone());
             }
         });
+        if let Some(run) = finished {
+            self.start_post_tool_hooks(&run);
+        }
         self.advance_turn();
     }
 
@@ -446,11 +489,13 @@ impl AgentApp {
         let Some(id) = self.streaming.clone() else {
             return;
         };
+        let hooks_busy = self.hooks_busy();
         let Some(reply) = self.streaming_reply() else {
             return;
         };
-        if reply.has_open_tools() {
-            self.persist(&id); // Waiting on the user or a running command.
+        if reply.has_open_tools() || hooks_busy {
+            // Waiting on the user, a running command or the user's hooks.
+            self.persist(&id);
             return;
         }
         if reply.answer_tools() == 0 {
@@ -563,10 +608,12 @@ impl AgentApp {
 
     /// Ends the turn in progress with `status` and saves its chat.
     pub(super) fn finish_stream(&mut self, status: Status) {
+        self.reconnecting = None;
         let Some(id) = self.streaming.take() else {
             return;
         };
         self.end_turn_tasks(&id);
+        self.end_turn_hooks(&id, &status);
         if let Some(chat) = self.chats.get_mut(&id) {
             chat.conversation.finish_reply(status);
             self.persist(&id);

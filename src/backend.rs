@@ -18,6 +18,8 @@ use crate::codex::{
     ApiError, ChatRequest, CodexClient, CompactRequest, HintRequest, ModelInfo, RateLimits,
     SideRequest, StreamEvent, TitleRequest,
 };
+use crate::hooks::run as hook_run;
+use crate::hooks::{Event, HookConfig, HookContext, PreOutcome, PromptOutcome};
 use crate::mcp::{McpEvent, McpManager};
 use crate::permissions::{Decision, classifier};
 use crate::tasks::agent::{self as subagent, AgentJob, Update};
@@ -115,6 +117,22 @@ pub enum BackendEvent {
     },
     /// The ChatGPT plan's usage limits, as the latest response reported them.
     Limits(RateLimits),
+    /// The PreToolUse hooks for a call finished.
+    PreToolHooks {
+        call_id: String,
+        outcome: PreOutcome,
+    },
+    /// The PostToolUse hooks for a call finished, with their note, if any.
+    PostToolHooks {
+        call_id: String,
+        note: Option<String>,
+    },
+    /// The UserPromptSubmit hooks for a message finished.
+    PromptHooks {
+        id: TaskId,
+        chat_id: ChatId,
+        outcome: PromptOutcome,
+    },
 }
 
 /// How a background task ended.
@@ -187,6 +205,9 @@ impl Backend {
                 limits_emitter.send(BackendEvent::Limits(limits))
             })),
         );
+        // Before MCP servers start, so they and the first command needn't
+        // wait long for the shell snapshot.
+        warm_shell_snapshot(&rt, &emitter.ctx);
         let mcp_emitter = emitter.clone();
         let mut mcp = McpManager::new(
             rt.handle().clone(),
@@ -501,6 +522,83 @@ impl Backend {
         id
     }
 
+    // ---- hooks ----
+
+    /// Runs the PreToolUse hooks that match a call; `PreToolHooks` brings
+    /// what they decided. Stopping the turn stops them.
+    pub fn run_pre_tool_hooks(
+        &mut self,
+        call_id: String,
+        hooks: &HookConfig,
+        context: HookContext,
+        tool: String,
+        arguments: String,
+    ) {
+        let hooks = hooks.matching(Event::PreToolUse, &tool);
+        let emit = self.emitter.clone();
+        let handle = self.rt.spawn(async move {
+            let outcome = hook_run::pre_tool_use(&hooks, &context, &tool, &arguments).await;
+            emit.send(BackendEvent::PreToolHooks { call_id, outcome });
+        });
+        self.tools.retain(|task| !task.is_finished());
+        self.tools.push(handle);
+    }
+
+    /// Runs the PostToolUse hooks that match a call that ran with `result`;
+    /// `PostToolHooks` brings their note. Stopping the turn stops them.
+    pub fn run_post_tool_hooks(
+        &mut self,
+        call_id: String,
+        hooks: &HookConfig,
+        context: HookContext,
+        call: (String, String),
+        result: String,
+    ) {
+        let (tool, arguments) = call;
+        let hooks = hooks.matching(Event::PostToolUse, &tool);
+        let emit = self.emitter.clone();
+        let handle = self.rt.spawn(async move {
+            let note = hook_run::post_tool_use(&hooks, &context, &tool, &arguments, &result).await;
+            emit.send(BackendEvent::PostToolHooks { call_id, note });
+        });
+        self.tools.retain(|task| !task.is_finished());
+        self.tools.push(handle);
+    }
+
+    /// Runs the UserPromptSubmit hooks for a message sent in `chat_id`.
+    /// Returns the id its `PromptHooks` event carries. Stopping the turn
+    /// stops them.
+    pub fn run_prompt_hooks(
+        &mut self,
+        chat_id: ChatId,
+        hooks: &HookConfig,
+        context: HookContext,
+        prompt: String,
+    ) -> TaskId {
+        let id = self.take_id();
+        let hooks = hooks.for_event(Event::UserPromptSubmit).to_vec();
+        let emit = self.emitter.clone();
+        let handle = self.rt.spawn(async move {
+            let outcome = hook_run::user_prompt_submit(&hooks, &context, &prompt).await;
+            emit.send(BackendEvent::PromptHooks {
+                id,
+                chat_id,
+                outcome,
+            });
+        });
+        self.tools.retain(|task| !task.is_finished());
+        self.tools.push(handle);
+        id
+    }
+
+    /// Runs the Stop hooks for a turn that ended; nothing waits for them.
+    pub fn run_stop_hooks(&self, hooks: &HookConfig, context: HookContext, reason: &str) {
+        let hooks = hooks.for_event(Event::Stop).to_vec();
+        let reason = reason.to_owned();
+        self.rt
+            .spawn(async move { hook_run::stop(&hooks, &context, &reason).await });
+    }
+
     // ---- models ----
 
     pub fn fetch_models(&self) {
@@ -614,6 +712,29 @@ impl Backend {
     pub fn open_url(&self, url: &str) {
         let _ = webbrowser::open(url);
     }
+
+    // ---- shell snapshot ----
+
+    /// Takes the shell snapshot in the background if it's on and not taken yet.
+    pub fn warm_shell_snapshot(&self) {
+        warm_shell_snapshot(&self.rt, &self.emitter.ctx);
+    }
+
+    /// Takes the shell snapshot again, after the user changed their startup files.
+    pub fn refresh_shell_snapshot(&self) {
+        crate::tools::shell_env::refresh();
+        self.warm_shell_snapshot();
+    }
+}
+
+/// Takes the shell snapshot on `rt`, then repaints so Settings and the info
+/// panel show how it went.
+fn warm_shell_snapshot(rt: &tokio::runtime::Runtime, ctx: &egui::Context) {
+    let ctx = ctx.clone();
+    rt.spawn(async move {
+        crate::tools::shell_env::warm().await;
+        ctx.request_repaint();
+    });
 }
 
 impl Drop for Backend {
@@ -633,5 +754,6 @@ impl Drop for Backend {
                 .await;
             });
         }
+        crate::tools::shell_env::discard();
     }
 }
