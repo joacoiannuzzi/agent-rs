@@ -20,7 +20,7 @@ const MAX_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// Where the hooks file lives, if the OS has a config directory.
 pub fn path() -> Option<PathBuf> {
-    dirs::config_dir().map(|dir| dir.join("agent-rs").join("hooks.json"))
+    crate::app_dirs::config_dir().map(|dir| dir.join("hooks.json"))
 }
 
 /// The configured hooks, by event.

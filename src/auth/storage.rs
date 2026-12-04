@@ -7,7 +7,7 @@ use super::tokens::Tokens;
 use crate::fs_util::write_private;
 
 fn auth_path() -> Option<PathBuf> {
-    dirs::config_dir().map(|dir| dir.join("agent-rs").join("auth.json"))
+    crate::app_dirs::config_dir().map(|dir| dir.join("auth.json"))
 }
 
 pub fn load() -> Option<Tokens> {

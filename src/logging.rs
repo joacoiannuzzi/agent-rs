@@ -74,7 +74,7 @@ pub(crate) use {log_error as error, log_info as info, log_warn as warn};
 
 /// The folder logs and crash reports are kept in.
 pub fn logs_dir() -> Option<PathBuf> {
-    dirs::config_dir().map(|dir| dir.join("agent-rs").join("logs"))
+    crate::app_dirs::config_dir().map(|dir| dir.join("logs"))
 }
 
 /// Opens the log file. Until this runs, and if it fails, lines go to stderr.

@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod app_dirs;
 mod attachment;
 mod auth;
 mod backend;
@@ -10,6 +11,7 @@ mod codex;
 mod conversation;
 mod fs_util;
 mod hooks;
+mod instance_lock;
 mod logging;
 mod mcp;
 mod mentions;
@@ -29,6 +31,23 @@ fn main() -> eframe::Result {
     logging::install_panic_hook();
     logging::info!("agent-rs {} starting", env!("CARGO_PKG_VERSION"));
 
+    // Held until the window closes, so no other copy loads the same chats.
+    let _instance = match instance_lock::claim() {
+        instance_lock::Claim::Held(lock) => Some(lock),
+        instance_lock::Claim::Unlocked => None,
+        instance_lock::Claim::InUse(dir) => {
+            instance_lock::explain_in_use(&dir);
+            return Ok(());
+        }
+    };
+    if let Some(dir) = app_dirs::override_dir() {
+        logging::info!(
+            "Keeping files in {} ({} is set)",
+            dir.display(),
+            app_dirs::DATA_DIR_VAR
+        );
+    }
+
     let viewport = egui::ViewportBuilder::default()
         .with_title("agent-rs")
         .with_inner_size([1000.0, 720.0])
@@ -42,6 +61,9 @@ fn main() -> eframe::Result {
         .with_title_shown(false);
     let options = eframe::NativeOptions {
         viewport,
+        // The window and settings state follows AGENT_RS_DATA_DIR too; without
+        // it eframe picks its own per-OS folder for `app.ron`.
+        persistence_path: app_dirs::override_dir().map(|dir| dir.join("app.ron")),
         ..Default::default()
     };
     let result = eframe::run_native(

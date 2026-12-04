@@ -398,7 +398,7 @@ fn warn(error: String) -> Failure {
 
 /// The folder snapshots are kept in.
 fn snapshot_dir() -> Option<PathBuf> {
-    Some(dirs::cache_dir()?.join("agent-rs").join("shell-snapshots"))
+    Some(crate::app_dirs::cache_dir()?.join("shell-snapshots"))
 }
 
 /// The snapshot file of `generation` in this run. Named after the process,

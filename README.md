@@ -40,6 +40,28 @@ or build with the Command Line Tools instead:
 DEVELOPER_DIR=/Library/Developer/CommandLineTools cargo run --release
 ```
 
+### Running a second copy
+
+Only one copy of the app can use a data folder at a time. The first one locks
+`agent-rs.lock` in the data folder (`~/Library/Application Support/agent-rs/` on macOS)
+until it quits; a second one started on the same folder shows **agent-rs is already
+running** with the folder's path and closes without loading any chats, since two copies
+would overwrite each other's chat files.
+
+To run a development build next to your everyday copy, give it a folder of its own with
+`AGENT_RS_DATA_DIR`:
+
+```bash
+AGENT_RS_DATA_DIR=/tmp/agent-rs-dev cargo run
+```
+
+With the variable set, everything the app keeps goes in that one folder instead of the OS
+folders described below: chats, checkpoints, the session (`auth.json`), MCP settings and
+sign-ins (`mcp.json`, `mcp-auth.json`), hooks, saved permission rules, logs, shell
+snapshots and the window and settings state (`app.ron`). The build starts signed out and
+with no MCP servers or hooks; copy files over from the usual folders to bring them along.
+A relative path is taken from the folder the app starts in.
+
 ## Checks
 
 `scripts/check.sh` runs everything a commit must pass: `cargo fmt --check`,
@@ -95,7 +117,9 @@ scripts/
   bundle-macos.sh    builds target/bundle/agent-rs.app
   make-icon.sh       renders assets/icon.svg to icon.icns and icon.png
 src/
-  main.rs            logging and the panic hook, window setup and icon
+  main.rs            logging and the panic hook, the instance lock, window setup and icon
+  app_dirs.rs        where files are kept: the OS folders, or AGENT_RS_DATA_DIR for all
+  instance_lock.rs   locks the data folder so a second copy on it says so and quits
   backend.rs         tokio runtime; network tasks report to the UI over a channel
   backend/
     tool_events.rs   tool results paired with their original turn and call

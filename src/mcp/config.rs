@@ -15,7 +15,7 @@ pub const TEMPLATE: &str = "{\n  \"mcpServers\": {}\n}\n";
 
 /// Where the config file lives, if the OS has a config directory.
 pub fn path() -> Option<PathBuf> {
-    dirs::config_dir().map(|dir| dir.join("agent-rs").join("mcp.json"))
+    crate::app_dirs::config_dir().map(|dir| dir.join("mcp.json"))
 }
 
 /// One entry under `mcpServers`.

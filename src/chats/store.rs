@@ -14,7 +14,7 @@ pub struct ChatStore {
 impl ChatStore {
     /// The default location, if the OS has a data directory.
     pub fn open_default() -> Option<Self> {
-        dirs::data_dir().map(|dir| Self::at(dir.join("agent-rs").join("chats")))
+        crate::app_dirs::data_dir().map(|dir| Self::at(dir.join("chats")))
     }
 
     pub fn at(dir: PathBuf) -> Self {

@@ -122,7 +122,7 @@ pub struct SavedRules {
 impl SavedRules {
     /// `<config dir>/agent-rs/permissions.json`.
     pub fn default_path() -> Option<PathBuf> {
-        dirs::config_dir().map(|dir| dir.join("agent-rs").join("permissions.json"))
+        crate::app_dirs::config_dir().map(|dir| dir.join("permissions.json"))
     }
 
     /// Loads the rules from the default file.

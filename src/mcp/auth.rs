@@ -20,7 +20,7 @@ const REFRESH_MARGIN: u64 = 60;
 
 /// Where the sign-ins are saved, if the OS has a config directory.
 pub fn path() -> Option<PathBuf> {
-    dirs::config_dir().map(|dir| dir.join("agent-rs").join("mcp-auth.json"))
+    crate::app_dirs::config_dir().map(|dir| dir.join("mcp-auth.json"))
 }
 
 /// One server's sign-in.

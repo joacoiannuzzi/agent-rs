@@ -20,7 +20,7 @@ pub struct CheckpointStore {
 impl CheckpointStore {
     /// The default location, if the OS has a data directory.
     pub fn open_default() -> Option<Self> {
-        dirs::data_dir().map(|dir| Self::at(dir.join("agent-rs").join("checkpoints")))
+        crate::app_dirs::data_dir().map(|dir| Self::at(dir.join("checkpoints")))
     }
 
     pub fn at(root: PathBuf) -> Self {
