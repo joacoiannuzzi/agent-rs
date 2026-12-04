@@ -1,4 +1,6 @@
 //! Draws the composer without consuming drafts while sending is unavailable.
+//! While the agent works, sending queues the message to steer it, and the
+//! queued messages show above the box.
 
 #[cfg(test)]
 mod tests;
@@ -20,8 +22,11 @@ use crate::settings::Settings;
 use crate::skills::Skill;
 
 pub struct ComposerProps<'a> {
-    /// A reply is streaming; the button becomes Stop.
+    /// A reply is streaming: Stop shows, and sending queues the message to
+    /// steer the turn at its next step.
     pub busy: bool,
+    /// The open chat's messages waiting to steer its turn, oldest first.
+    pub queued: Vec<String>,
     /// The reply waits on a question; sending answers it.
     pub answering: bool,
     /// Sending is possible: a model is selected and no storage operation blocks it.
@@ -75,6 +80,9 @@ pub fn show(
         });
 
     centered_column(ui, |ui| {
+        if let Some(index) = queued_list(ui, &props.queued) {
+            action = Some(Action::Unqueue(index));
+        }
         egui::Frame::new()
             .fill(theme::surface(ui.visuals()))
             .stroke(theme::border(ui.visuals()))
@@ -106,6 +114,11 @@ pub fn show(
                     // (`TextEdit::margin` is ignored once a frame is set, so the frame carries it.)
                     let row = ui.text_style_height(&egui::TextStyle::Body);
                     let pad = ((button_size - row) / 2.0).max(0.0);
+                    let can_send = props.ready
+                        && (!composer.text.trim().is_empty() || composer.has_attachments());
+                    // While busy, Stop always shows; Send joins it once
+                    // there is something to queue.
+                    let buttons = if props.busy && can_send { 2.0 } else { 1.0 };
                     let text_edit = egui::TextEdit::multiline(&mut composer.text)
                         .id(input_id)
                         .frame(egui::Frame::NONE.inner_margin(Margin {
@@ -118,7 +131,7 @@ pub fn show(
                         .hint_text(placeholder(ui, hint, props.answering))
                         // Tab takes the hint instead of moving focus.
                         .lock_focus(hint.is_some())
-                        .desired_width(ui.available_width() - button_size - 8.0);
+                        .desired_width(ui.available_width() - (button_size + 8.0) * buttons);
                     let output = skill_picker::show(ui, text_edit, &props.skills, props.files);
                     composer.galley = Some(output.galley.clone());
                     let edit = output.response.response;
@@ -128,6 +141,14 @@ pub fn show(
                     }
 
                     if props.busy {
+                        if can_send {
+                            let send = round_button(ui, "↑", button_size, true).on_hover_text(
+                                "Send: the agent reads it at its next step and keeps going",
+                            );
+                            if send.clicked() || enter {
+                                action = Some(send_action(composer));
+                            }
+                        }
                         if round_button(ui, "■", button_size, true)
                             .on_hover_text("Stop (Esc)")
                             .clicked()
@@ -135,8 +156,6 @@ pub fn show(
                             action = Some(Action::Stop);
                         }
                     } else {
-                        let can_send = props.ready
-                            && (!composer.text.trim().is_empty() || composer.has_attachments());
                         let send = round_button(ui, "↑", button_size, can_send)
                             .on_hover_text(if props.answering { "Answer" } else { "Send" });
                         if can_send && (send.clicked() || enter) {
@@ -174,6 +193,38 @@ pub fn show(
             );
     });
     action
+}
+
+/// The messages waiting to steer the turn, above the message box, each with
+/// a button that takes it back to edit. Returns the one clicked.
+fn queued_list(ui: &mut egui::Ui, queued: &[String]) -> Option<usize> {
+    if queued.is_empty() {
+        return None;
+    }
+    let muted = theme::muted(ui.visuals());
+    let mut clicked = None;
+    for (index, text) in queued.iter().enumerate() {
+        ui.horizontal(|ui| {
+            ui.add_space(8.0);
+            ui.label(RichText::new("Queued").small().strong().color(muted));
+            let first_line = text.lines().next().unwrap_or_default();
+            let edit = ui
+                .small_button("Edit")
+                .on_hover_text("Take it back to the message box");
+            if edit.clicked() {
+                clicked = Some(index);
+            }
+            ui.add(egui::Label::new(RichText::new(first_line).color(muted)).truncate())
+                .on_hover_text(text);
+        });
+    }
+    ui.label(
+        RichText::new("Sent to the agent at its next step")
+            .small()
+            .color(muted),
+    );
+    ui.add_space(4.0);
+    clicked
 }
 
 /// The dimmed text in the empty box: the hint with its key, or the usual prompt.

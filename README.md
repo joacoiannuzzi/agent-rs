@@ -210,6 +210,7 @@ src/
     agent/tasks.rs   background commands and sub-agents in the loop, task news turns
     agent/saved.rs   saving project rules from approval cards, running calls they cover
     agent/hooks.rs   hooks in the loop: around tool calls, on sending, when a turn ends
+    agent/steer.rs   messages sent while a turn runs: queued, joining it at its next step
     agent/events.rs  records effects for their original owner and rejects stale reply events
     persistence.rs   applies storage acknowledgements and drains final effects on exit
     hooks.rs         hooks.json as loaded, reading it again, opening it
@@ -599,14 +600,16 @@ tool. `update_plan` and `ask_user` don't run hooks.
 - **PostToolUse** runs after a call ran, and the next round waits for it. What it prints
   (with exit 0), or its stderr (with exit 2), is added to the result the model sees after a
   `[PostToolUse hook]` line, up to 4 KB, and shows in the card's output.
-- **UserPromptSubmit** runs when you send a message (editing or regenerating one counts),
-  before the model sees it. What it prints is added to the message for the model in a
+- **UserPromptSubmit** runs when you send a message (editing or regenerating one counts,
+  as does a message queued while the agent works, when it joins the turn), before the model
+  sees it. What it prints is added to the message for the model in a
   `<user-prompt-submit-hook>` block, saved with the chat but not shown. Exit code 2 blocks
   the message and the hook's stderr is shown. A blocked message goes back in the message
   box with the files you attached (a new chat it started goes away); if you opened another
   chat meanwhile or typed something new, its text is shown with the reason instead. A
   blocked edit or regenerate leaves the chat as it was before, and an edit's new text is
-  shown with the reason.
+  shown with the reason. A blocked queued message goes back the same way while the turn
+  goes on without it.
 - **Stop** runs when a reply ends, unless you stopped it. Nothing waits for it and its
   output is ignored.
 
@@ -818,6 +821,17 @@ summaries are kept.
 Enter sends, Shift+Enter starts a new line. Up and Down walk through the prompts sent in
 the open chat (Up from the first line, Down from the last; going past the newest brings
 back what you were typing). Esc stops a streaming reply, like the Stop button.
+
+While the agent works you can keep sending: each message waits above the message box,
+marked *Queued*, and joins the turn at its next step, once the round streaming now and its
+tool calls are done (a call waiting for your approval holds it until you answer). The model
+reads it after the latest tool results and keeps going, and a turn that was about to end
+carries on with it instead; several queued messages go together as one. A message that
+joins a turn gives it a fresh budget of rounds and shows in the transcript as your message,
+with the agent's reply continuing below it. **Edit** takes a queued message back into the
+message box. If the turn stops, fails or pauses at the round limit first, its queued
+messages go back into the message box unsent (or wait until you open that chat again).
+Queued messages are not saved.
 Sending is temporarily disabled during a pending chat deletion or file restoration.
 A send or inline edit rejected by that guard keeps its draft and attachments.
 

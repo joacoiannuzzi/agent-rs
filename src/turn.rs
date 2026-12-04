@@ -85,6 +85,16 @@ impl TurnController {
         }
     }
 
+    /// Whether the turn is between rounds: started, with no round streaming.
+    pub fn between_rounds(&self) -> bool {
+        self.active.is_some() && !self.streaming
+    }
+
+    /// The user spoke during the turn: it gets a fresh budget of rounds.
+    pub fn steer(&mut self) {
+        self.rounds = 0;
+    }
+
     /// Used for success, failure, incomplete responses and cancellation alike.
     pub fn finish(&mut self) -> Option<TurnId> {
         self.streaming = false;
@@ -133,5 +143,23 @@ mod tests {
         assert_eq!(turns.advance(false, 0, 2), Advance::Done);
         turns.finish();
         assert_eq!(turns.finish(), None);
+    }
+
+    #[test]
+    fn steering_is_possible_only_between_rounds_and_resets_the_budget() {
+        let mut turns = TurnController::default();
+        assert!(!turns.between_rounds());
+        turns.begin("A".into());
+        assert!(turns.between_rounds());
+        turns.start_round();
+        assert!(!turns.between_rounds());
+        turns.complete_round();
+        assert_eq!(turns.advance(false, 1, 2), Advance::NextRound);
+        turns.complete_round();
+        // One more round would hit the limit; the user's message resets it.
+        turns.steer();
+        assert_eq!(turns.advance(false, 1, 2), Advance::NextRound);
+        turns.complete_round();
+        assert_eq!(turns.advance(false, 1, 2), Advance::RoundLimit);
     }
 }

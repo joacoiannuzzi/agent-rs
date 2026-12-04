@@ -1,14 +1,17 @@
 //! The agent loop. A user turn is a series of model rounds: each round streams a
 //! reply that may call tools; once every call has a result (run, denied or
 //! invalid), the results go back to the model in the next round. The turn ends
-//! when a round calls no tools.
+//! when a round calls no tools, unless the user sent messages meanwhile: those
+//! join the turn between rounds and it goes on (see `steer`).
 
 mod auto;
 mod events;
 mod hooks;
 pub(in crate::app) mod saved;
+mod steer;
 mod tasks;
 
+pub(super) use steer::{Queued, SteerQueue};
 pub(super) use tasks::TaskWait;
 
 use std::path::{Path, PathBuf};
@@ -49,7 +52,10 @@ impl AgentApp {
         self.send_with_attachments(text, Vec::new());
     }
 
+    /// Sends a message in the open chat. While a turn runs there, the
+    /// message waits to steer it at its next step instead.
     pub(super) fn send_with_attachments(&mut self, text: String, attachments: Vec<Attachment>) {
+        let typed = (text.clone(), attachments.clone());
         let (text, attachments) = self.expand_skill_command(text, attachments);
         let text = text.trim().to_owned();
         // An answer to a waiting question keeps its `@path`s as plain text:
@@ -57,13 +63,17 @@ impl AgentApp {
         if self.answer_with_message(&text, &attachments) {
             return;
         }
-        if (text.is_empty() && attachments.is_empty())
-            || self.current_model().is_none()
-            || self.is_current_streaming()
-        {
+        if (text.is_empty() && attachments.is_empty()) || self.current_model().is_none() {
             return;
         }
         let attachments = self.attach_mentioned_files(&text, attachments);
+        if self.is_current_streaming() {
+            let (typed, typed_files) = typed;
+            // Taken in when the round streaming now, or the tool calls, hooks
+            // or summary the turn waits on, are done: each moves the turn on.
+            self.queue_message(typed.trim().to_owned(), typed_files, text, attachments);
+            return;
+        }
         // One turn runs at a time: sending here stops a turn in another chat.
         self.stop_turn();
         self.hint.clear();
@@ -549,6 +559,11 @@ impl AgentApp {
         };
         let waiting = reply.has_open_tools() || hooks_busy;
         let answered = if waiting { 0 } else { reply.answer_tools() };
+        // Messages the user sent meanwhile join the turn now, whether it
+        // would have gone on or ended.
+        if !waiting && self.steer_turn(&id) {
+            return;
+        }
         let advance = self.turn.advance(waiting, answered, MAX_TOOL_ROUNDS);
         if advance == Advance::Wait {
             // Waiting on the user, a running command or the user's hooks.
@@ -682,6 +697,8 @@ impl AgentApp {
             chat.conversation.finish_reply(status);
             self.persist(&id);
         }
+        // Messages that didn't make it into the turn go back to the user.
+        self.return_queued(&id);
     }
 
     pub(super) fn streaming_reply(&mut self) -> Option<&mut Message> {

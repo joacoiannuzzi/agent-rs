@@ -22,6 +22,8 @@ pub enum Action {
     ToggleInspector,
     Send(String),
     Stop,
+    /// Take the open chat's `n`th queued message back into the message box.
+    Unqueue(usize),
     ApproveTool(String),
     /// Stop a background command or sub-agent, by task id.
     StopTask(String),
