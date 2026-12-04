@@ -1,5 +1,7 @@
 //! Tests for sub-agents: their loop, tool calls and approval checks.
 
+mod approval;
+
 use std::path::Path;
 
 use super::calls::allowed;
@@ -31,6 +33,14 @@ fn reads_calls_and_message_text() {
 /// A server answering one request per scripted SSE body, in order; the
 /// receiver gets each request's JSON body.
 async fn serve(replies: Vec<String>) -> (String, tokio::sync::mpsc::UnboundedReceiver<Value>) {
+    serve_gated(replies, None).await
+}
+
+/// Optionally pauses after receiving each request, until the test changes mode.
+async fn serve_gated(
+    replies: Vec<String>,
+    gate: Option<Arc<tokio::sync::Barrier>>,
+) -> (String, tokio::sync::mpsc::UnboundedReceiver<Value>) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -59,6 +69,10 @@ async fn serve(replies: Vec<String>) -> (String, tokio::sync::mpsc::UnboundedRec
                 }
             };
             let _ = tx.send(serde_json::from_str(&body).unwrap());
+            if let Some(gate) = &gate {
+                gate.wait().await;
+                gate.wait().await;
+            }
             let head =
                 "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
             sock.write_all(head.as_bytes()).await.unwrap();

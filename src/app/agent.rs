@@ -21,7 +21,7 @@ use crate::codex::{ChatRequest, StreamEvent, TitleRequest, conversation_input};
 use crate::conversation::{
     Conversation, Message, Part, Status, ToolKind, ToolRun, ToolState, WebSearch,
 };
-use crate::mcp::{self, McpOutput};
+use crate::mcp::McpOutput;
 use crate::permissions::PermissionMode;
 use crate::skills;
 use crate::tools;
@@ -666,20 +666,14 @@ fn command_dir(run: &ToolRun, chat_dir: &Path) -> PathBuf {
 /// items give `None`. Calls that can't run are marked invalid with an error
 /// for the model.
 fn tool_run_from(item: &Value) -> Option<ToolRun> {
-    let custom = match item["type"].as_str()? {
-        "function_call" => false,
-        "custom_tool_call" => true,
-        _ => return None,
-    };
-    let name = item["name"].as_str().unwrap_or_default().to_owned();
-    let arguments = if custom {
-        item["input"].as_str().unwrap_or_default()
-    } else {
-        item["arguments"].as_str().unwrap_or("{}")
-    }
-    .to_owned();
+    let crate::tools::call::ParsedCall {
+        call_id,
+        name,
+        arguments,
+        custom,
+    } = crate::tools::call::ParsedCall::from_item(item)?;
     let mut run = ToolRun {
-        call_id: item["call_id"].as_str()?.to_owned(),
+        call_id,
         kind: if name == patch::NAME {
             ToolKind::Patch
         } else if files::NAMES.contains(&name.as_str()) || name == skills::tool::NAME {
@@ -725,29 +719,18 @@ fn prepare(
     arguments: &str,
     custom: bool,
 ) -> Result<(ToolKind, String, Option<String>), String> {
-    let checked_patch = |text: String, workdir: Option<String>| {
-        patch::parse(&text).map_err(|e| format!("Invalid patch: {e}"))?;
-        Ok((ToolKind::Patch, text, workdir))
-    };
+    use crate::tools::call::{NormalizedCall, normalize};
+    match normalize(name, arguments, custom)? {
+        NormalizedCall::Shell(call) => return Ok((ToolKind::Shell, call.cmd, call.workdir)),
+        NormalizedCall::Patch { text, workdir } => return Ok((ToolKind::Patch, text, workdir)),
+        NormalizedCall::File(call) => return Ok((ToolKind::Read, call.describe(), None)),
+        NormalizedCall::Skill(name) => {
+            return Ok((ToolKind::Read, skills::tool::describe(&name), None));
+        }
+        NormalizedCall::Mcp => return Ok((ToolKind::Mcp, name.to_owned(), None)),
+        NormalizedCall::Other => {}
+    }
     match (name, custom) {
-        (shell::NAME, false) => {
-            let call = ShellCall::parse(arguments)?;
-            // Codex models sometimes send patches as `apply_patch <<'EOF'`.
-            match patch::patch_from_shell_command(&call.cmd) {
-                Some(text) => checked_patch(text, call.workdir),
-                None => Ok((ToolKind::Shell, call.cmd, call.workdir)),
-            }
-        }
-        (patch::NAME, true) => checked_patch(arguments.to_owned(), None),
-        (patch::NAME, false) => checked_patch(patch::patch_from_arguments(arguments)?, None),
-        (name, false) if files::NAMES.contains(&name) => {
-            let call = FileCall::parse(name, arguments)?;
-            Ok((ToolKind::Read, call.describe(), None))
-        }
-        (skills::tool::NAME, false) => {
-            let name = skills::tool::parse(arguments)?;
-            Ok((ToolKind::Read, skills::tool::describe(&name), None))
-        }
         (name, false) if ui::NAMES.contains(&name) => {
             let (kind, line) = ui::prepare(name, arguments)?;
             Ok((kind, line, None))
@@ -755,11 +738,6 @@ fn prepare(
         (name, false) if task_tools::NAMES.contains(&name) => {
             let (kind, line) = task_tools::prepare(name, arguments)?;
             Ok((kind, line, None))
-        }
-        // Whether the tool exists is checked against the connected servers later.
-        (name, false) if name.starts_with(mcp::PREFIX) => {
-            mcp::parse_arguments(arguments)?;
-            Ok((ToolKind::Mcp, name.to_owned(), None))
         }
         _ => Err(format!(
             "Unknown tool `{name}`. The available tools are `{}`, `{}`, `{}`, `{}`, `{}`.",

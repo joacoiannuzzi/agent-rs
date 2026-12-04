@@ -1,6 +1,7 @@
 //! Tools the model can call.
 
 pub mod ask;
+pub mod call;
 pub mod files;
 pub mod image;
 pub mod patch;

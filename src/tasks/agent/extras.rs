@@ -112,21 +112,13 @@ async fn mcp_allowed(
 }
 
 /// Runs `load_skill`: the skill's instructions and files, read from disk.
-pub(super) async fn load_skill(
-    job: &AgentJob,
-    arguments: &str,
-    on_update: &impl Fn(Update),
-) -> String {
-    let name = match skill_tool::parse(arguments) {
-        Ok(name) => name,
-        Err(error) => return error,
-    };
-    let line = skill_tool::describe(&name);
+pub(super) async fn load_skill(job: &AgentJob, name: &str, on_update: &impl Fn(Update)) -> String {
+    let line = skill_tool::describe(name);
     on_update(Update::Activity(line.clone()));
     on_update(Update::Log(format!("› {line}")));
     let Some(skill) = job.skills.iter().find(|s| s.name == name).cloned() else {
         let names: Vec<&str> = job.skills.iter().map(|s| s.name.as_str()).collect();
-        return skill_tool::unknown(&name, &names);
+        return skill_tool::unknown(name, &names);
     };
     tokio::task::spawn_blocking(move || skill_tool::load(&skill).unwrap_or_else(|e| e))
         .await
