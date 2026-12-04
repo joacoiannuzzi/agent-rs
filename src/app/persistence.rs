@@ -1,0 +1,84 @@
+//! Applies disk acknowledgements without losing chats or undo data on failed deletes.
+
+use super::AgentApp;
+use super::action::Action;
+use crate::chats::worker::Event;
+
+impl AgentApp {
+    /// Navigation stays usable while files are restored, but no new tool work starts.
+    pub(super) fn persistence_allows(&mut self, action: &Action) -> bool {
+        let busy = self.checkpoints.is_applying()
+            || self
+                .current
+                .as_deref()
+                .is_some_and(|id| self.chats.is_deleting(id));
+        let mutates = matches!(
+            action,
+            Action::Send(_)
+                | Action::SendWithAttachments(..)
+                | Action::EditMessage { .. }
+                | Action::Regenerate(_)
+                | Action::ContinueTurn
+                | Action::ApproveTool(_)
+                | Action::AlwaysAllowTool(_)
+                | Action::DeleteChat(_)
+                | Action::Checkpoint(_)
+                | Action::CompactConversation
+                | Action::SendTaskInput(..)
+        );
+        if busy && mutates {
+            self.notice = Some("Wait for the pending file operation to finish.".into());
+            return false;
+        }
+        true
+    }
+
+    pub(super) fn poll_persistence(&mut self) {
+        for event in self.chats.poll() {
+            match event {
+                Event::Loaded(_, errors) if !errors.is_empty() => {
+                    self.notice = Some(errors.join("\n"));
+                }
+                Event::Loaded(_, _) if self.notice.as_deref() == Some("Loading saved chats…") => {
+                    self.notice = None;
+                }
+                Event::Saved {
+                    id,
+                    revision,
+                    result: Err(error),
+                } => {
+                    self.notice = Some(format!(
+                        "Could not save chat {id} (revision {revision}): {error}"
+                    ));
+                }
+                Event::Deleted { id, result: Ok(()) } => {
+                    if self.current.as_deref() == Some(&id) {
+                        self.open_chat(None);
+                    }
+                    self.forget_checkpoints(&id);
+                }
+                Event::Deleted {
+                    result: Err(error), ..
+                } => self.notice = Some(error),
+                _ => {}
+            }
+        }
+    }
+
+    /// Shutdown only: finish disk jobs, then process deletes before draining checkpoints.
+    pub(super) fn flush_persistence(&mut self) {
+        if let Err(error) = self.chats.flush() {
+            crate::logging::error!("{error}");
+        }
+        self.poll_persistence();
+        if let Err(error) = self.checkpoints.flush() {
+            crate::logging::error!("{error}");
+        }
+        self.poll_checkpoints();
+        // A completed revert may have queued the rewound chat snapshot.
+        if let Err(error) = self.chats.flush() {
+            crate::logging::error!("{error}");
+        }
+        self.poll_persistence();
+    }
+}

@@ -9,19 +9,20 @@
 //! sends counts toward the turn it arrives in).
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+
+mod background;
 
 use eframe::egui;
 
 use super::AgentApp;
 use super::action::Action;
-use super::settings_ui::Alert;
 use super::views;
 use super::views::chat::changes::{PatchState, TurnChanges, TurnState};
 use crate::chats::ChatId;
-use crate::checkpoints::diff::{FileDiff, shown_path};
+use crate::checkpoints::diff::FileDiff;
 use crate::checkpoints::{
-    CheckpointStore, FileChange, FileState, History, NetChange, RevertPlan, RevertScope,
+    CheckpointStore, FileChange, FileState, History, RevertPlan, RevertScope,
 };
 use crate::conversation::{Conversation, Part, Role, ToolKind};
 
@@ -66,6 +67,9 @@ pub struct RevertDialog {
     /// The user message whose turn is reverted.
     message: usize,
     plan: RevertPlan,
+    history: History,
+    observed: Vec<FileState>,
+    conversation: Conversation,
     /// Also drop the message and everything after it.
     pub rewind: bool,
     /// Rewinding is possible: no reply is in progress.
@@ -90,6 +94,9 @@ impl RevertDialog {
                 steps: Vec::new(),
                 skipped: Vec::new(),
             },
+            history: History::default(),
+            observed: Vec::new(),
+            conversation: Conversation::default(),
             rewind,
             can_rewind: true,
             files: owned(files),
@@ -101,76 +108,66 @@ impl RevertDialog {
 
 /// Recorded file histories and the open dialogs.
 pub struct CheckpointsState {
-    store: Option<CheckpointStore>,
+    worker: crate::persistence::Worker<background::Disk, background::Event>,
     /// Histories loaded so far, by chat.
     histories: HashMap<ChatId, History>,
     pub review: Option<Review>,
     pub revert: Option<RevertDialog>,
+    request: u64,
+    pending: Option<(ChatId, u64)>,
+    applying: Option<ChatId>,
+    forgotten: std::collections::HashSet<ChatId>,
 }
 
 impl CheckpointsState {
-    pub fn new() -> Self {
-        Self::with_store(CheckpointStore::open_default())
+    pub fn new(ctx: egui::Context) -> Self {
+        Self::with_store(CheckpointStore::open_default(), ctx)
     }
 
-    pub fn with_store(store: Option<CheckpointStore>) -> Self {
+    pub fn with_store(store: Option<CheckpointStore>, ctx: egui::Context) -> Self {
         Self {
-            store,
+            worker: crate::persistence::Worker::new(
+                "checkpoint-persistence",
+                background::Disk::new(store),
+                ctx,
+            ),
             histories: HashMap::new(),
             review: None,
             revert: None,
+            request: 0,
+            pending: None,
+            applying: None,
+            forgotten: Default::default(),
         }
     }
 
     /// A dialog of these is open, so chat shortcuts stay off.
     pub fn dialog_open(&self) -> bool {
-        self.review.is_some() || self.revert.is_some()
+        self.review.is_some()
+            || self.revert.is_some()
+            || self.pending.is_some()
+            || self.applying.is_some()
     }
 
-    /// The chat's history, loaded from disk the first time.
+    /// The cached history; its first read schedules loading instead of touching disk.
     fn history(&mut self, chat_id: &str) -> &mut History {
-        self.store_and_history(chat_id).1
-    }
-
-    /// The store, if there is one, and the chat's history, both at once.
-    fn store_and_history(&mut self, chat_id: &str) -> (Option<&CheckpointStore>, &mut History) {
-        let Self {
-            store, histories, ..
-        } = self;
-        let history = histories.entry(chat_id.to_owned()).or_insert_with(|| {
-            store
-                .as_ref()
-                .map_or_else(History::default, |s| s.load(chat_id))
-        });
-        (store.as_ref(), history)
-    }
-
-    /// Reads kept file states back, turning failures into a reason.
-    fn read(&self, chat_id: &str, change: &NetChange) -> (FileState, FileState) {
-        let get = |stored| match &self.store {
-            Some(store) => store
-                .get(chat_id, stored)
-                .unwrap_or_else(FileState::Skipped),
-            None => FileState::Skipped("file history isn't saved on this computer".into()),
-        };
-        (get(&change.before), get(&change.after))
-    }
-
-    fn diffs(&self, chat_id: &str, changes: &[NetChange]) -> Vec<FileDiff> {
-        changes
-            .iter()
-            .map(|change| {
-                let (before, after) = self.read(chat_id, change);
-                let mut diff = FileDiff::new(
-                    change.path.clone(),
-                    change.moved_from.clone(),
-                    &before,
-                    &after,
-                );
-                diff.reverted = change.reverted;
-                diff
-            })
-            .collect()
+        if !self.histories.contains_key(chat_id) && !self.forgotten.contains(chat_id) {
+            let id = chat_id.to_owned();
+            if let Err(error) = self.worker.submit(move |disk| {
+                let error = disk.check_loaded(&id).err();
+                if let Some(error) = &error {
+                    crate::logging::error!("{error}");
+                }
+                background::Event::History {
+                    history: disk.history(&id).clone(),
+                    id,
+                    error,
+                }
+            }) {
+                crate::logging::error!("{error}");
+            }
+        }
+        self.histories.entry(chat_id.to_owned()).or_default()
     }
 }
 
@@ -209,11 +206,10 @@ impl AgentApp {
         if changes.is_empty() {
             return;
         }
-        let (store, history) = self.checkpoints.store_and_history(chat_id);
-        let Some(store) = store else {
-            return;
-        };
-        if let Err(e) = store.record(chat_id, history, call_id, owner, changes) {
+        if let Err(e) = self
+            .checkpoints
+            .record(chat_id, call_id, owner, changes.to_vec())
+        {
             self.notice = Some(format!("Couldn't save the file history for undo: {e}"));
         }
     }
@@ -221,10 +217,7 @@ impl AgentApp {
     /// Deletes a deleted chat's file history.
     pub(super) fn forget_checkpoints(&mut self, chat_id: &str) {
         let state = &mut self.checkpoints;
-        state.histories.remove(chat_id);
-        if let Some(store) = &state.store
-            && let Err(e) = store.delete(chat_id)
-        {
+        if let Err(e) = state.forget(chat_id) {
             self.notice = Some(e);
         }
     }
@@ -271,6 +264,24 @@ impl AgentApp {
     /// The review dialog and the revert confirmation, when open.
     pub(super) fn checkpoint_dialogs(&self, ctx: &egui::Context) -> Vec<Action> {
         let mut actions = Vec::new();
+        if self.checkpoints.pending.is_some() || self.checkpoints.applying.is_some() {
+            egui::Window::new("File history")
+                .collapsible(false)
+                .resizable(false)
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(if self.checkpoints.applying.is_some() {
+                            "Reverting files…"
+                        } else {
+                            "Loading file history…"
+                        });
+                    });
+                    if self.checkpoints.applying.is_none() && ui.button("Cancel").clicked() {
+                        actions.push(Action::Checkpoint(CheckpointAction::CloseReview));
+                    }
+                });
+        }
         if let Some(review) = &self.checkpoints.review {
             actions.extend(views::diff::review(ctx, review));
         }
@@ -285,11 +296,11 @@ impl AgentApp {
             CheckpointAction::ReviewTurn(message) => self.review_turn(message),
             CheckpointAction::ReviewPatch(call_id) => self.review_patch(&call_id),
             CheckpointAction::ReviewFile { path, message } => self.review_file(&path, message),
-            CheckpointAction::CloseReview => self.checkpoints.review = None,
+            CheckpointAction::CloseReview => self.checkpoints.close_dialogs(),
             CheckpointAction::AskRevert(message) => self.ask_revert(message),
             CheckpointAction::SetRewind(on) => self.set_rewind(on),
             CheckpointAction::ConfirmRevert => self.confirm_revert(),
-            CheckpointAction::CancelRevert => self.checkpoints.revert = None,
+            CheckpointAction::CancelRevert => self.checkpoints.close_dialogs(),
         }
     }
 
@@ -303,13 +314,11 @@ impl AgentApp {
             .and_then(|chat| chat.conversation.messages().get(message))
             .map(|m| first_line(&m.text()))
             .unwrap_or_default();
-        let ids: Vec<&str> = calls.iter().map(String::as_str).collect();
-        let changes = self.checkpoints.history(&chat_id).net_changes(ids);
         self.open_review(
             &chat_id,
             "Changes in this turn",
             prompt,
-            &changes,
+            background::Selection::Calls(calls),
             Some(message),
         );
     }
@@ -318,28 +327,33 @@ impl AgentApp {
         let Some(chat_id) = self.current.clone() else {
             return;
         };
-        let changes = self.checkpoints.history(&chat_id).net_changes([call_id]);
         let message = self.chats.get(&chat_id).and_then(|chat| {
             chat.conversation
                 .messages()
                 .iter()
                 .position(|m| m.tools().any(|run| run.call_id == call_id))
         });
-        self.open_review(&chat_id, "Patch changes", String::new(), &changes, message);
+        self.open_review(
+            &chat_id,
+            "Patch changes",
+            String::new(),
+            background::Selection::Calls(vec![call_id.into()]),
+            message,
+        );
     }
 
     fn review_file(&mut self, path: &str, message: usize) {
         let Some(chat_id) = self.current.clone() else {
             return;
         };
-        let changes = self.checkpoints.history(&chat_id).file_changes(path);
-        if changes.is_empty() {
-            // Nothing recorded (an older chat): show where it changed instead.
-            self.transcript.reveal(message);
-            return;
-        }
         let subtitle = "Every change the agent's patches made to it in this chat".to_owned();
-        self.open_review(&chat_id, path, subtitle, &changes, Some(message));
+        self.open_review(
+            &chat_id,
+            path,
+            subtitle,
+            background::Selection::File(path.into()),
+            Some(message),
+        );
     }
 
     fn open_review(
@@ -347,20 +361,20 @@ impl AgentApp {
         chat_id: &str,
         title: &str,
         subtitle: String,
-        changes: &[NetChange],
+        selection: background::Selection,
         message: Option<usize>,
     ) {
-        if changes.is_empty() {
-            return;
-        }
-        let files = self.checkpoints.diffs(chat_id, changes);
-        self.checkpoints.review = Some(Review {
+        let review = Review {
             title: title.to_owned(),
             subtitle,
             base: self.workdir_for(Some(chat_id)),
-            files,
+            files: Vec::new(),
             message,
-        });
+        };
+        if let Err(error) = self.checkpoints.review(chat_id, selection, review) {
+            self.checkpoints.close_dialogs();
+            self.notice = Some(error);
+        }
     }
 
     /// The open chat and the patch calls of the turn at user message
@@ -379,7 +393,7 @@ impl AgentApp {
     }
 
     fn ask_revert(&mut self, message: usize) {
-        self.checkpoints.revert = self.revert_dialog(message, false);
+        self.revert_dialog(message, false);
     }
 
     fn set_rewind(&mut self, rewind: bool) {
@@ -387,38 +401,41 @@ impl AgentApp {
             return;
         };
         let message = dialog.message;
-        if let Some(updated) = self.revert_dialog(message, rewind) {
-            self.checkpoints.revert = Some(updated);
-        }
+        self.revert_dialog(message, rewind);
     }
 
     /// The confirmation for reverting the turn at `message`; with `rewind`,
     /// for rewinding the chat and every later change too.
-    fn revert_dialog(&mut self, message: usize, rewind: bool) -> Option<RevertDialog> {
-        let (chat_id, calls) = self.turn_calls(message, rewind)?;
-        let ids: Vec<&str> = calls.iter().map(String::as_str).collect();
+    fn revert_dialog(&mut self, message: usize, rewind: bool) {
+        let Some((chat_id, calls)) = self.turn_calls(message, rewind) else {
+            return;
+        };
+        if self.checkpoint_chat_busy(&chat_id) {
+            self.notice = Some("Stop this chat's running tasks before reverting files.".into());
+            return;
+        }
         let scope = if rewind {
             RevertScope::Everything
         } else {
             RevertScope::Turn
         };
-        let plan = RevertPlan::new(self.checkpoints.history(&chat_id), &ids, scope)?;
         let base = self.workdir_for(Some(&chat_id));
-        let shown = |path: &Path| shown_path(path, &base);
-        Some(RevertDialog {
-            files: plan.steps.iter().map(|s| shown(&s.path)).collect(),
-            conflicts: plan.conflicts().iter().map(|p| shown(p)).collect(),
-            skipped: plan
-                .skipped
-                .iter()
-                .map(|(path, why)| (shown(path), why.clone()))
-                .collect(),
-            can_rewind: !self.is_current_streaming(),
-            chat_id,
+        let Some(chat) = self.chats.get(&chat_id) else {
+            return;
+        };
+        let request = background::PlanRequest {
+            id: chat_id,
+            calls,
+            scope,
+            base,
             message,
-            plan,
             rewind,
-        })
+            conversation: chat.conversation.clone(),
+        };
+        if let Err(error) = self.checkpoints.plan(request) {
+            self.checkpoints.close_dialogs();
+            self.notice = Some(error);
+        }
     }
 
     fn confirm_revert(&mut self) {
@@ -429,20 +446,23 @@ impl AgentApp {
         if self.current.as_deref() != Some(dialog.chat_id.as_str()) {
             return;
         }
-        let rewind = dialog.rewind && !self.is_current_streaming();
-        let (store, history) = self.checkpoints.store_and_history(&dialog.chat_id);
-        let Some(store) = store else {
+        if self.checkpoint_chat_busy(&dialog.chat_id) {
+            self.notice = Some("Stop this chat's running tasks before reverting files.".into());
+            return;
+        }
+        let Some(chat) = self.chats.get(&dialog.chat_id) else {
             return;
         };
-        let errors = dialog.plan.apply(store, &dialog.chat_id, history);
-        if !errors.is_empty() {
-            self.settings_ui.alert = Some(Alert {
-                title: "Some files couldn't be reverted".into(),
-                message: errors.join("\n"),
-            });
+        if chat.conversation != dialog.conversation {
+            self.notice = Some(
+                "The conversation changed since confirmation. Review the changes and try again."
+                    .into(),
+            );
+            return;
         }
-        if rewind {
-            self.rewind_chat(&dialog.chat_id, dialog.message);
+        let snapshot = dialog.conversation.clone();
+        if let Err(error) = self.checkpoints.apply_revert(dialog, snapshot) {
+            self.notice = Some(error);
         }
     }
 
@@ -461,9 +481,11 @@ impl AgentApp {
         let text = crate::skills::prompt::command_text(&message.text(), &message.attachments);
         chat.conversation.truncate(index);
         self.persist(chat_id);
-        self.hint.clear();
-        self.composer.text = text;
-        self.composer.focus = true;
+        if self.current.as_deref() == Some(chat_id) {
+            self.hint.clear();
+            self.composer.text = text;
+            self.composer.focus = true;
+        }
     }
 }
 
@@ -572,8 +594,7 @@ mod tests {
     #[test]
     fn reverts_a_sub_agents_patch_with_the_call_that_started_it() {
         let dir = crate::checkpoints::tests::temp_dir("app-subagent");
-        let mut state =
-            CheckpointsState::with_store(Some(CheckpointStore::at(dir.join("checkpoints"))));
+        let mut state = background::Disk::new(Some(CheckpointStore::at(dir.join("checkpoints"))));
         std::fs::write(dir.join("b.txt"), "one\n").unwrap();
         let output = crate::tools::patch::apply(
             "*** Begin Patch\n*** Update File: b.txt\n@@\n-one\n+two\n*** End Patch",
@@ -601,8 +622,7 @@ mod tests {
     #[test]
     fn records_reviews_and_reverts_a_turn() {
         let dir = crate::checkpoints::tests::temp_dir("app");
-        let mut state =
-            CheckpointsState::with_store(Some(CheckpointStore::at(dir.join("checkpoints"))));
+        let mut state = background::Disk::new(Some(CheckpointStore::at(dir.join("checkpoints"))));
         std::fs::write(dir.join("a.txt"), "one\n").unwrap();
         let output = crate::tools::patch::apply(
             "*** Begin Patch\n*** Update File: a.txt\n@@\n-one\n+two\n*** End Patch",
@@ -625,7 +645,7 @@ mod tests {
         assert_eq!(state.history("chat").reverted(["a"]), Some(Reverted::All));
         // A fresh state reads the same history back from disk.
         let store = CheckpointStore::at(dir.join("checkpoints"));
-        let mut reloaded = CheckpointsState::with_store(Some(store));
+        let mut reloaded = background::Disk::new(Some(store));
         assert_eq!(
             reloaded.history("chat").reverted(["a"]),
             Some(Reverted::All)

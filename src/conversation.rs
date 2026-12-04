@@ -370,7 +370,7 @@ pub struct Compaction {
     pub upto: usize,
 }
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Conversation {
     messages: Vec<Message>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -543,12 +543,18 @@ which returns what it prints next; read it with `{}` and stop it with `{}`. A \
     /// While no turn runs, starts one in a chat that has news of a task that
     /// ended, so the model can act on it.
     pub(super) fn deliver_task_news(&mut self) {
-        if self.streaming.is_some() || self.current_model().is_none() {
+        if self.streaming.is_some()
+            || self.current_model().is_none()
+            || self.checkpoints.is_applying()
+        {
             return;
         }
         for chat_id in self.tasks.chats_to_wake() {
             let wakes = self.wakes.get(&chat_id).copied().unwrap_or(0);
-            if self.chats.get(&chat_id).is_none() || wakes >= MAX_WAKES {
+            if self.chats.get(&chat_id).is_none()
+                || self.chats.is_deleting(&chat_id)
+                || wakes >= MAX_WAKES
+            {
                 continue;
             }
             let Some(news) = self.tasks.take_news(&chat_id) else {

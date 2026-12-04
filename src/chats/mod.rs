@@ -3,6 +3,7 @@
 mod export;
 mod groups;
 mod store;
+pub mod worker;
 
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -20,7 +21,7 @@ pub type ChatId = String;
 
 const TITLE_MAX_CHARS: usize = 48;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Chat {
     pub id: ChatId,
     pub title: String,
@@ -64,6 +65,8 @@ pub struct AllowedCommand {
 pub struct Chats {
     chats: Vec<Chat>,
     store: Option<ChatStore>,
+    worker: Option<worker::ChatWorker>,
+    pending_deletes: std::collections::HashSet<ChatId>,
 }
 
 impl Chat {
@@ -181,7 +184,15 @@ impl Chats {
             chat.conversation.restore();
         }
         chats.sort_by_key(|chat| std::cmp::Reverse(chat.updated_at));
-        (Self { chats, store }, errors)
+        (
+            Self {
+                chats,
+                store,
+                worker: None,
+                pending_deletes: Default::default(),
+            },
+            errors,
+        )
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &Chat> {
@@ -249,6 +260,11 @@ impl Chats {
     }
 
     pub fn save(&self, id: &str) -> Result<(), String> {
+        if let Some(worker) = &self.worker {
+            return self
+                .get(id)
+                .map_or(Ok(()), |chat| worker.save(chat.clone()));
+        }
         match (&self.store, self.get(id)) {
             (Some(store), Some(chat)) => store.save(chat),
             _ => Ok(()),
@@ -256,11 +272,22 @@ impl Chats {
     }
 
     pub fn delete(&mut self, id: &str) -> Result<(), String> {
-        self.chats.retain(|c| c.id != id);
-        match &self.store {
-            Some(store) => store.delete(id),
-            None => Ok(()),
+        if let Some(worker) = &self.worker {
+            if !self.pending_deletes.contains(id) {
+                worker.delete(id.to_owned())?;
+                self.pending_deletes.insert(id.to_owned());
+            }
+            return Ok(());
         }
+        if let Some(store) = &self.store {
+            store.delete(id)?;
+        }
+        self.chats.retain(|c| c.id != id);
+        Ok(())
+    }
+
+    pub fn is_deleting(&self, id: &str) -> bool {
+        self.pending_deletes.contains(id)
     }
 }
 

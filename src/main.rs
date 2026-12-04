@@ -14,6 +14,7 @@ mod logging;
 mod mcp;
 mod mentions;
 mod permissions;
+mod persistence;
 mod project_docs;
 mod settings;
 mod skills;

@@ -4,10 +4,13 @@
 //! contents (a file's state after one patch and before the next) are kept once.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::path::Path;
+use std::path::PathBuf;
 
 use super::{Edit, FileChange, FileState, History, Record, Stored, hash, now};
 use crate::fs_util::write_private;
+#[cfg(test)]
 use crate::logging;
 
 pub struct CheckpointStore {
@@ -41,16 +44,24 @@ impl CheckpointStore {
     }
 
     /// The chat's history; empty when it has none or it can't be read.
+    #[cfg(test)]
     pub fn load(&self, chat_id: &str) -> History {
-        let Some(dir) = self.dir(chat_id) else {
-            return History::default();
-        };
+        self.try_load(chat_id).unwrap_or_else(|error| {
+            logging::error!("{error}");
+            History::default()
+        })
+    }
+
+    /// Distinguishes absent history from damaged/unreadable history, which must not be overwritten.
+    pub fn try_load(&self, chat_id: &str) -> Result<History, String> {
+        let dir = self.dir(chat_id).ok_or("Invalid chat id.")?;
         match fs::read(dir.join("index.json")) {
-            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|e| {
-                logging::error!("Could not read the file history of chat {chat_id}: {e}");
-                History::default()
-            }),
-            Err(_) => History::default(),
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .map_err(|e| format!("Could not read the file history of chat {chat_id}: {e}")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(History::default()),
+            Err(e) => Err(format!(
+                "Could not read the file history of chat {chat_id}: {e}"
+            )),
         }
     }
 
@@ -152,15 +163,6 @@ fn brief(error: &std::io::Error) -> String {
     match error.kind() {
         std::io::ErrorKind::NotFound => "not found".into(),
         _ => error.to_string(),
-    }
-}
-
-/// Whether `path`'s contents match a kept state now.
-pub(super) fn matches(path: &Path, stored: &Stored) -> bool {
-    match (FileState::read(path), stored) {
-        (FileState::Missing, Stored::Missing) => true,
-        (FileState::Contents(bytes), Stored::Blob { hash: wanted, .. }) => hash(&bytes) == *wanted,
-        _ => false,
     }
 }
 

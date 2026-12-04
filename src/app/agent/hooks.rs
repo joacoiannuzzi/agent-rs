@@ -214,7 +214,6 @@ impl AgentApp {
                 self.notice = Some(e);
             }
             if open {
-                self.open_chat(None);
                 self.new_chat_workdir = workdir;
             }
         } else {

@@ -8,7 +8,6 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 
-use super::store::matches;
 use super::{CheckpointStore, FileState, History, Stored};
 
 /// Which files a revert puts back.
@@ -99,11 +98,29 @@ impl RevertPlan {
 
     /// Files that changed since the patches wrote them (edited by the user or
     /// a shell command), which putting back would overwrite.
+    #[cfg(test)]
     pub fn conflicts(&self) -> Vec<PathBuf> {
+        let states: Vec<_> = self
+            .steps
+            .iter()
+            .map(|s| FileState::read(&s.path))
+            .collect();
+        self.conflicts_in(&states)
+    }
+
+    /// Computes conflicts from the same file snapshots shown in the confirmation.
+    pub fn conflicts_in(&self, states: &[FileState]) -> Vec<PathBuf> {
         self.steps
             .iter()
-            .filter(|step| !matches(&step.path, &step.expected))
-            .map(|step| step.path.clone())
+            .zip(states)
+            .filter(|(step, state)| !match (state, &step.expected) {
+                (FileState::Missing, Stored::Missing) => true,
+                (FileState::Contents(bytes), Stored::Blob { hash, .. }) => {
+                    super::hash(bytes) == *hash
+                }
+                _ => false,
+            })
+            .map(|(step, _)| step.path.clone())
             .collect()
     }
 

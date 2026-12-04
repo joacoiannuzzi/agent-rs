@@ -13,6 +13,7 @@ mod inspector;
 mod mcp;
 mod mcp_form;
 mod mentions;
+mod persistence;
 mod project_docs;
 mod settings_ui;
 mod skills;
@@ -125,7 +126,7 @@ impl AgentApp {
         if account.is_some() {
             backend.fetch_models();
         }
-        let (chats, errors) = Chats::load(ChatStore::open_default());
+        let chats = Chats::load_background(ChatStore::open_default(), cc.egui_ctx.clone());
         let (saved_rules, rules_error) = crate::permissions::saved::SavedRules::load_default();
         Self {
             backend,
@@ -150,9 +151,7 @@ impl AgentApp {
             workdir: dirs::home_dir().unwrap_or_else(|| PathBuf::from(".")),
             new_chat_workdir: None,
             blank: Conversation::default(),
-            notice: (!errors.is_empty())
-                .then(|| errors.join("\n"))
-                .or(rules_error),
+            notice: rules_error.or_else(|| Some("Loading saved chats…".into())),
             composer: Composer {
                 focus: true,
                 ..Composer::default()
@@ -167,7 +166,7 @@ impl AgentApp {
             git: git_info::GitWatcher::new(cc.egui_ctx.clone()),
             files: mentions::FileIndex::new(cc.egui_ctx.clone()),
             rate_limits: None,
-            checkpoints: checkpoints::CheckpointsState::new(),
+            checkpoints: checkpoints::CheckpointsState::new(cc.egui_ctx.clone()),
             hooks: hooks::HooksState::load(),
             reconnecting: None,
         }
@@ -281,6 +280,9 @@ impl AgentApp {
     }
 
     fn apply(&mut self, action: Action) {
+        if !self.persistence_allows(&action) {
+            return;
+        }
         match action {
             Action::SignIn => {
                 self.backend.start_login();
@@ -340,13 +342,9 @@ impl AgentApp {
                     self.stop_turn();
                 }
                 self.stop_chat_tasks(&id);
-                if self.current.as_deref() == Some(id.as_str()) {
-                    self.current = None;
-                }
                 if let Err(e) = self.chats.delete(&id) {
                     self.notice = Some(e);
                 }
-                self.forget_checkpoints(&id);
             }
             Action::ToggleSidebar => self.settings.sidebar_open = !self.settings.sidebar_open,
             Action::ToggleInspector => {
@@ -435,6 +433,7 @@ impl AgentApp {
     }
 
     fn open_chat(&mut self, id: Option<ChatId>) {
+        self.checkpoints.close_dialogs();
         self.current = id;
         self.composer.focus = true;
         self.composer.history.reset();
@@ -653,6 +652,8 @@ impl eframe::App for AgentApp {
         }
         self.poll_skills();
         self.poll_project_docs();
+        self.poll_persistence();
+        self.poll_checkpoints();
         self.notify_changes(ui.ctx(), attention);
         let preference = theme_preference(self.settings.theme);
         if ui.ctx().options(|o| o.theme_preference) != preference {
@@ -699,5 +700,10 @@ impl eframe::App for AgentApp {
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         self.settings.save(storage);
+    }
+
+    fn on_exit(&mut self) {
+        self.stop_turn();
+        self.flush_persistence();
     }
 }
