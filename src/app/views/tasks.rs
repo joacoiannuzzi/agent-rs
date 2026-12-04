@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use eframe::egui::{self, Align, Color32, CornerRadius, Id, Layout, Margin, RichText, Sense};
+use eframe::egui::{self, Align, Color32, CornerRadius, Id, Layout, Margin, RichText, Sense, vec2};
 
 use super::centered_column;
 use super::chat::SUCCESS;
@@ -17,6 +17,11 @@ use crate::tasks::{Task, TaskKind, TaskStatus, format_duration};
 const MAX_LIST_HEIGHT: f32 = 260.0;
 /// Tallest a task's output grows before it scrolls.
 const MAX_OUTPUT_HEIGHT: f32 = 180.0;
+/// Share of a row, right of the labels, the status may take; the title gets
+/// the rest.
+const STATUS_SHARE: f32 = 0.5;
+/// Size of a running task's spinner.
+const SPINNER_SIZE: f32 = 12.0;
 
 /// The task list; `tasks` are the chat's tasks the user hasn't hidden.
 pub fn panel(ui: &mut egui::Ui, chat_id: &str, tasks: &[&Task]) -> Option<Action> {
@@ -111,7 +116,10 @@ fn row(ui: &mut egui::Ui, task: &Task) -> Option<Action> {
             } else if close_button(ui, "Hide this task").clicked() {
                 action = Some(Action::DismissTask(task.id.clone()));
             }
-            status(ui, task);
+            // A sub-agent's step can be long: it is cut to fit, so it never
+            // runs over the labels on the left or widens the panel.
+            let max_width = (ui.available_width() * STATUS_SHARE).max(0.0);
+            status(ui, task, max_width);
             let right = ui.min_rect().left();
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 let title = match task.kind {
@@ -142,19 +150,33 @@ fn row(ui: &mut egui::Ui, task: &Task) -> Option<Action> {
 }
 
 /// How the task is doing, colored: running with its time (and a sub-agent's
-/// current step), or how it ended.
-fn status(ui: &mut egui::Ui, task: &Task) {
+/// current step, cut to fit `max_width`), or how it ended. Laid out right to
+/// left.
+fn status(ui: &mut egui::Ui, task: &Task, max_width: f32) {
     let visuals = ui.visuals();
     let (muted, error) = (theme::muted(visuals), visuals.error_fg_color);
     let elapsed = format_duration(task.elapsed());
     let (text, color): (String, Color32) = match &task.status {
         TaskStatus::Running => {
-            let text = match &task.activity {
-                Some(activity) => format!("{} · {elapsed}", first_line(activity)),
-                None => elapsed,
+            let Some(activity) = &task.activity else {
+                ui.label(RichText::new(elapsed).small().color(muted));
+                ui.add(egui::Spinner::new().size(SPINNER_SIZE));
+                return;
             };
-            ui.label(RichText::new(text).small().color(muted));
-            ui.add(egui::Spinner::new().size(12.0));
+            let time = ui.label(RichText::new(format!("· {elapsed}")).small().color(muted));
+            // The step gets what the time and spinner leave of `max_width`.
+            let spacing = ui.spacing().item_spacing.x;
+            let room = (max_width - time.rect.width() - SPINNER_SIZE - 2.0 * spacing).max(0.0);
+            ui.allocate_ui_with_layout(
+                vec2(room, ui.available_height()),
+                Layout::right_to_left(Align::Center),
+                |ui| {
+                    let step = RichText::new(first_line(activity)).small().color(muted);
+                    ui.add(egui::Label::new(step).truncate())
+                        .on_hover_text(activity);
+                },
+            );
+            ui.add(egui::Spinner::new().size(SPINNER_SIZE));
             return;
         }
         TaskStatus::Exited(Some(0)) => (format!("Exit 0 · {elapsed}"), SUCCESS),
@@ -306,4 +328,63 @@ fn input_line(ui: &mut egui::Ui, task: &Task) -> Option<Action> {
 
 pub(super) fn first_line(text: &str) -> &str {
     text.lines().next().unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tasks::Tasks;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    const STEP: &str = "Running `CARGO_BUILD_TARGET=aarch64-apple-darwin CARGO_TARGET_DIR=/Users/someone/dev/agent-rs/target scripts/check.sh --all-targets --locked`";
+
+    /// A running sub-agent with a model and a long current step.
+    fn busy_agent() -> Tasks {
+        let mut tasks = Tasks::default();
+        let id = tasks.start(
+            "chat",
+            TaskKind::Agent,
+            "Persistence outside the UI".into(),
+            "Move saving off the UI thread".into(),
+            None,
+        );
+        let task = tasks.get_mut(&id).expect("task was just started");
+        task.model = Some("GPT-6-Astra · high".into());
+        task.activity = Some(STEP.into());
+        tasks
+    }
+
+    #[test]
+    fn a_long_step_is_cut_instead_of_covering_the_row_or_widening_the_panel() {
+        let width = 620.0;
+        let mut harness = Harness::builder()
+            .with_size(vec2(width, 300.0))
+            .with_context_setup(theme::apply)
+            .build_ui_state(
+                |ui, (tasks, available, used): &mut (Tasks, f32, f32)| {
+                    *available = ui.available_width();
+                    let shown: Vec<&Task> = tasks.visible("chat").collect();
+                    panel(ui, "chat", &shown);
+                    *used = ui.min_rect().width();
+                },
+                (busy_agent(), 0.0, 0.0),
+            );
+        harness.run_ok();
+
+        let (_, available, used) = *harness.state();
+        assert!(
+            used <= available + 1.0,
+            "the panel grew to {used} in {available}"
+        );
+        let model = harness.get_by_label("GPT-6-Astra · high").rect();
+        let step = harness.get_by_label(STEP).rect();
+        let stop = harness.get_by_label("Stop").rect();
+        assert!(
+            model.right() <= step.left(),
+            "the step {step:?} covers the model {model:?}"
+        );
+        assert!(step.right() <= stop.left());
+        assert!(stop.right() <= width);
+    }
 }
