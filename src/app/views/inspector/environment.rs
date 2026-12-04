@@ -261,9 +261,10 @@ fn system_row(ui: &mut egui::Ui) {
     let os = os_name();
     let shell = crate::tools::shell::shell_name();
     let hover = if cfg!(windows) {
-        "Commands run with cmd /C."
+        "Commands run with cmd /C.".to_owned()
     } else {
-        "Commands run in a login shell, so PATH matches your terminal."
+        let status = crate::tools::shell_env::status();
+        crate::tools::shell_env::describe(&status)
     };
     item(
         ui,

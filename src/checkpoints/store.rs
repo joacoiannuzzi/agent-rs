@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use super::{Edit, FileChange, FileState, History, Record, Stored, hash, now};
 use crate::fs_util::write_private;
+use crate::logging;
 
 pub struct CheckpointStore {
     root: PathBuf,
@@ -46,7 +47,7 @@ impl CheckpointStore {
         };
         match fs::read(dir.join("index.json")) {
             Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|e| {
-                eprintln!("Could not read the file history of chat {chat_id}: {e}");
+                logging::error!("Could not read the file history of chat {chat_id}: {e}");
                 History::default()
             }),
             Err(_) => History::default(),

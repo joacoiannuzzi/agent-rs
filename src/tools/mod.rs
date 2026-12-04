@@ -6,6 +6,7 @@ pub mod image;
 pub mod patch;
 pub mod plan;
 pub mod shell;
+pub mod shell_env;
 pub mod tasks;
 pub mod terminal;
 pub mod ui;

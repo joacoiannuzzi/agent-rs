@@ -59,8 +59,14 @@ pub enum Action {
     ImportChat,
     /// Show the folder chats are saved in.
     RevealChatsFolder,
+    /// Show the folder logs and crash reports are saved in.
+    RevealLogsFolder,
     /// Close the error dialog.
     CloseAlert,
+    /// Read the hooks file again.
+    ReloadHooks,
+    /// Open the hooks file, creating it if needed.
+    OpenHooksFile,
     /// Stop the MCP servers and start the ones in the config file again.
     ReloadMcp,
     /// Open the MCP config file, creating it if needed.
@@ -155,4 +161,10 @@ pub enum Action {
     SetSkillEnabled(String, bool),
     /// Send AGENTS.md and CLAUDE.md files to the model, or not.
     SetProjectInstructions(bool),
+    // Shell
+    /// Run commands with what the shell's startup files set up, or in a
+    /// plain login shell.
+    SetShellStartup(bool),
+    /// Read the shell's startup files again.
+    RefreshShellSnapshot,
 }

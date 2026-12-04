@@ -8,9 +8,11 @@ mod context;
 mod context_analysis;
 mod git_info;
 mod hint;
+mod hooks;
 mod inspector;
 mod mcp;
 mod mcp_form;
+mod mentions;
 mod project_docs;
 mod settings_ui;
 mod skills;
@@ -37,6 +39,7 @@ use crate::backend::{Backend, BackendEvent};
 use crate::chats::{ChatId, ChatStore, Chats};
 use crate::codex::ModelInfo;
 use crate::conversation::{Conversation, Status};
+use crate::logging;
 use crate::permissions::PermissionMode;
 use crate::settings::Settings;
 
@@ -98,10 +101,16 @@ pub struct AgentApp {
     project_docs: project_docs::ProjectDocsState,
     /// Git details of the open chat's folder, refreshed in the background.
     git: git_info::GitWatcher,
+    /// The chat folders' files for `@` mentions, listed in the background.
+    files: mentions::FileIndex,
     /// The ChatGPT plan's usage limits from the latest response. Not saved.
     rate_limits: Option<crate::codex::RateLimits>,
     /// What the agent's patches changed, for review and undo.
     checkpoints: checkpoints::CheckpointsState,
+    /// The user's hooks and the ones the turn in progress waits for.
+    hooks: hooks::HooksState,
+    /// The streaming chat's request failed and is about to be tried again.
+    reconnecting: Option<views::chat::Reconnecting>,
 }
 
 impl AgentApp {
@@ -109,6 +118,8 @@ impl AgentApp {
         theme::apply(&cc.egui_ctx);
         let settings = Settings::load(cc.storage);
         cc.egui_ctx.set_theme(theme_preference(settings.theme));
+        // Before the backend starts, which takes the shell snapshot if it's on.
+        crate::tools::shell_env::set_enabled(settings.load_shell_startup);
         let backend = Backend::new(cc.egui_ctx.clone());
         let account = backend.account();
         if account.is_some() {
@@ -154,8 +165,11 @@ impl AgentApp {
             skills: skills::SkillsState::new(cc.egui_ctx.clone()),
             project_docs: project_docs::ProjectDocsState::new(cc.egui_ctx.clone()),
             git: git_info::GitWatcher::new(cc.egui_ctx.clone()),
+            files: mentions::FileIndex::new(cc.egui_ctx.clone()),
             rate_limits: None,
             checkpoints: checkpoints::CheckpointsState::new(),
+            hooks: hooks::HooksState::load(),
+            reconnecting: None,
         }
     }
 
@@ -203,7 +217,7 @@ impl AgentApp {
                     }
                 }
                 // The first-message title stays; nothing for the user to do.
-                Err(error) => eprintln!("Could not generate a chat title: {error}"),
+                Err(error) => logging::warn!("Could not generate a chat title: {error}"),
             },
             BackendEvent::Hint {
                 chat_id,
@@ -222,15 +236,20 @@ impl AgentApp {
                 self.backend.finish_login();
                 match result {
                     Ok(account) => {
+                        logging::info!("Signed in to ChatGPT");
                         self.account = Some(account);
                         self.login = LoginState::Idle { error: None };
                         self.reload_models();
                         self.composer.focus = true;
                     }
-                    Err(error) => self.login = LoginState::Idle { error: Some(error) },
+                    Err(error) => {
+                        logging::warn!("Sign-in failed: {error}");
+                        self.login = LoginState::Idle { error: Some(error) };
+                    }
                 }
             }
             BackendEvent::SignedOut(reason) => {
+                logging::warn!("Signed out: {reason}");
                 self.finish_stream(Status::Failed(reason.clone()));
                 self.sign_out(Some(reason));
             }
@@ -255,6 +274,17 @@ impl AgentApp {
                 result,
             } => self.on_reviewed(id, &call_id, result),
             BackendEvent::Limits(limits) => self.rate_limits = Some(limits),
+            BackendEvent::PreToolHooks { call_id, outcome } => {
+                self.on_pre_tool_hooks(&call_id, outcome)
+            }
+            BackendEvent::PostToolHooks { call_id, note } => {
+                self.on_post_tool_hooks(&call_id, note)
+            }
+            BackendEvent::PromptHooks {
+                id,
+                chat_id,
+                outcome,
+            } => self.on_prompt_hooks(id, &chat_id, outcome),
         }
     }
 
@@ -362,7 +392,10 @@ impl AgentApp {
             Action::ExportChat(id, format) => self.export_chat(&id, format),
             Action::ImportChat => self.import_chat(),
             Action::RevealChatsFolder => self.reveal_chats_folder(),
+            Action::RevealLogsFolder => self.reveal_logs_folder(),
             Action::CloseAlert => self.close_alert(),
+            Action::ReloadHooks => self.hooks.reload(),
+            Action::OpenHooksFile => self.open_hooks_file(),
             Action::ReloadMcp => self.reload_mcp(),
             Action::OpenMcpConfig => self.open_mcp_config(),
             Action::RevealMcpConfig => self.reveal_mcp_config(),
@@ -403,6 +436,8 @@ impl AgentApp {
             Action::SendTaskInput(id, text) => self.send_task_input_by_user(&id, &text),
             Action::RefreshSkills => self.refresh_skills(),
             Action::SetProjectInstructions(on) => self.set_project_instructions(on),
+            Action::SetShellStartup(on) => self.set_shell_startup(on),
+            Action::RefreshShellSnapshot => self.backend.refresh_shell_snapshot(),
             Action::SetSkillEnabled(name, on) => self.set_skill_enabled(name, on),
         }
     }
@@ -532,6 +567,11 @@ impl AgentApp {
         self.share_context_meter(ui.ctx());
         self.dismiss_hint_if_typed();
         self.transcript.changes = self.turn_changes();
+        self.transcript.reconnecting = self
+            .reconnecting
+            .clone()
+            .filter(|_| self.streaming.is_some() && self.streaming == self.current);
+        let workdir = self.current_workdir();
         egui::Panel::bottom("composer")
             .frame(egui::Frame::new().fill(palette.panel).inner_margin(Margin {
                 left: 16,
@@ -565,6 +605,10 @@ impl AgentApp {
                         .and_then(|id| self.chats.get(id))
                         .map_or(&[], |chat| chat.conversation.messages()),
                     skills: self.skills.enabled(&self.settings.disabled_skills),
+                    // Listed again while the `@` menu shows, if stale.
+                    files: self
+                        .files
+                        .paths(&workdir, views::skill_picker::wants_files(ui.ctx())),
                 };
                 actions.extend(views::composer::show(ui, &mut self.composer, props));
             });

@@ -57,6 +57,8 @@ pub(super) async fn connect_stdio(
     config: &StdioConfig,
     hooks: Hooks,
 ) -> Result<(Arc<Connection>, Vec<ToolDef>), StartError> {
+    // Servers start with the shell snapshot, so wait for it if it's coming.
+    crate::tools::shell_env::ensure().await;
     let connection = Connection::spawn(config, hooks).map_err(StartError::Failed)?;
     handshake(Arc::new(connection)).await
 }

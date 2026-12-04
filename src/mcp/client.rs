@@ -27,6 +27,7 @@ use super::auth::RemoteAuth;
 use super::config::{HttpConfig, StdioConfig};
 use super::http::HttpTransport;
 use super::oauth::Challenge;
+use crate::tools::shell_env::Snapshot;
 
 /// The MCP version the app speaks.
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
@@ -289,7 +290,8 @@ impl Connection {
 
     /// Starts a stdio server as a child process. Must be called on a tokio runtime.
     pub fn spawn(config: &StdioConfig, hooks: Hooks) -> Result<Self, String> {
-        let mut command = server_command(config);
+        let snapshot = crate::tools::shell_env::current();
+        let mut command = server_command(config, snapshot.as_deref());
         command
             .current_dir(server_dir(config.cwd.as_deref()))
             .envs(&config.env)
@@ -611,31 +613,34 @@ async fn keep_stderr_tail<R: AsyncRead + Unpin>(stderr: R, shared: Arc<Shared>) 
     }
 }
 
-/// The command that starts a server. On Unix it goes through the user's login
-/// shell, so `npx` and friends are on PATH even when the app was opened from
-/// the Dock; `exec` makes the server replace the shell.
+/// The command that starts a server. On Unix it goes through the user's
+/// shell, with the shell snapshot (or as a login shell without one), so `npx`
+/// and friends are on PATH even when the app was opened from the Dock;
+/// `exec` makes the server replace the shell. The server's own `env` keeps
+/// its values over the snapshot's.
 #[cfg(unix)]
-fn server_command(config: &StdioConfig) -> Command {
-    let shell = std::env::var("SHELL")
-        .ok()
-        .filter(|s| {
-            ["bash", "zsh", "sh", "ksh", "dash"]
-                .iter()
-                .any(|name| s.ends_with(name))
-        })
-        .unwrap_or_else(|| "/bin/sh".to_owned());
-    let mut command = Command::new(shell);
-    command
-        .arg("-lc")
-        .arg("exec \"$0\" \"$@\"")
-        .arg(&config.command)
-        .args(&config.args);
+fn server_command(config: &StdioConfig, snapshot: Option<&Snapshot>) -> Command {
+    const EXEC: &str = "exec \"$0\" \"$@\"";
+    let mut command = match snapshot {
+        Some(snapshot) => {
+            let keep: Vec<&str> = config.env.keys().map(String::as_str).collect();
+            let mut command = Command::new(&snapshot.shell);
+            command.arg("-c").arg(snapshot.script(&keep, EXEC));
+            command
+        }
+        None => {
+            let mut command = Command::new(crate::tools::shell::user_shell());
+            command.arg("-lc").arg(EXEC);
+            command
+        }
+    };
+    command.arg(&config.command).args(&config.args);
     command
 }
 
 /// On Windows, `cmd /C` finds `npx.cmd` and other scripts.
 #[cfg(windows)]
-fn server_command(config: &StdioConfig) -> Command {
+fn server_command(config: &StdioConfig, _snapshot: Option<&Snapshot>) -> Command {
     let mut command = Command::new("cmd");
     command.arg("/C").arg(&config.command).args(&config.args);
     command

@@ -25,7 +25,10 @@ pub fn conversation_input(conversation: &Conversation) -> Vec<Value> {
 /// The input items one message adds to the context; none for a failed reply.
 pub fn message_input(message: &Message) -> Vec<Value> {
     match message.role {
-        Role::User => vec![user_item(&message.text(), &message.attachments)],
+        Role::User => {
+            let text = with_hook_context(message.text(), message.hook_context.as_deref());
+            vec![user_item(&text, &message.attachments)]
+        }
         Role::Assistant => {
             if matches!(message.status, Status::Failed(_)) {
                 return Vec::new();
@@ -47,6 +50,16 @@ pub fn message_input(message: &Message) -> Vec<Value> {
                     .collect()
             }
         }
+    }
+}
+
+/// A user message's text with what the UserPromptSubmit hooks added, if anything.
+fn with_hook_context(text: String, context: Option<&str>) -> String {
+    match context {
+        Some(context) => {
+            format!("{text}\n\n<user-prompt-submit-hook>\n{context}\n</user-prompt-submit-hook>")
+        }
+        None => text,
     }
 }
 
@@ -246,6 +259,24 @@ mod tests {
         );
         // Without attachments the message is unchanged.
         assert_eq!(user_item("hi", &[]), message_item("user", "hi"));
+    }
+
+    #[test]
+    fn adds_hook_context_to_user_messages() {
+        let mut c = Conversation::default();
+        c.push_user("fix the build".into());
+        c.set_hook_context(0, "Branch: main".into());
+        assert_eq!(
+            conversation_input(&c),
+            vec![message_item(
+                "user",
+                "fix the build\n\n<user-prompt-submit-hook>\nBranch: main\n</user-prompt-submit-hook>"
+            )]
+        );
+        // It survives saving the chat.
+        let saved = serde_json::to_string(&c.messages()[0]).unwrap();
+        let back: Message = serde_json::from_str(&saved).unwrap();
+        assert_eq!(back.hook_context.as_deref(), Some("Branch: main"));
     }
 
     #[test]

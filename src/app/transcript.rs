@@ -1,13 +1,15 @@
 //! Transcript actions: editing a message, regenerating a reply and branching a chat.
 
 use super::AgentApp;
+use super::hooks::Resend;
 use crate::conversation::Role;
+use crate::hooks::Event;
 
 impl AgentApp {
     /// Replaces user message `index` in the open chat with `text` and sends it
     /// again. The message and everything after it are dropped first.
     pub(super) fn edit_message(&mut self, index: usize, text: String) {
-        self.resend_from(index, text);
+        self.resend_from(index, text, true);
     }
 
     /// Drops reply `index`, which must be the open chat's last message, and
@@ -33,7 +35,7 @@ impl AgentApp {
             &messages[prompt].text(),
             &messages[prompt].attachments,
         );
-        self.resend_from(prompt, text);
+        self.resend_from(prompt, text, false);
     }
 
     /// Drops reply `index` to background task news and has the model answer
@@ -81,28 +83,45 @@ impl AgentApp {
     }
 
     /// Drops user message `index` and everything after it, then sends `text`
-    /// in its place. Does nothing if the message can't be sent now, so a
-    /// failed send never loses messages.
-    fn resend_from(&mut self, index: usize, text: String) {
+    /// in its place (`edited` when it's new text). Does nothing if the
+    /// message can't be sent now, so a failed send never loses messages. A
+    /// UserPromptSubmit hook that blocks it puts the chat back as it was.
+    fn resend_from(&mut self, index: usize, text: String, edited: bool) {
         if text.trim().is_empty() || self.current_model().is_none() || self.is_current_streaming() {
             return;
         }
-        let Some(chat) = self
-            .current
-            .as_deref()
-            .and_then(|id| self.chats.get_mut(id))
-        else {
+        // The send reads hooks.json again if it changed; reading it here
+        // tells whether a copy of the chat is needed.
+        self.hooks.refresh();
+        let hooked = !self
+            .hooks
+            .config
+            .for_event(Event::UserPromptSubmit)
+            .is_empty();
+        let Some(chat_id) = self.current.clone() else {
+            return;
+        };
+        let Some(chat) = self.chats.get_mut(&chat_id) else {
             return;
         };
         let conversation = &mut chat.conversation;
-        if conversation
-            .messages()
+        let messages = conversation.messages();
+        if messages
             .get(index)
             .is_none_or(|m| m.role != Role::User || m.notice)
         {
             return;
         }
+        let before = hooked.then(|| conversation.clone_up_to(messages.len() - 1));
         conversation.truncate(index);
+        self.hooks.resend = Some(Resend {
+            chat_id,
+            before,
+            at: index,
+            edited,
+        });
         self.send(text);
+        // Taken by the send's hooks, if it got that far.
+        self.hooks.resend = None;
     }
 }

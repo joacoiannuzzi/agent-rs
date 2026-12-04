@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use super::oauth::{self, OAuthClient, TokenError, TokenSet};
 use crate::fs_util::write_private;
+use crate::logging;
 
 /// Refresh an access token when it has less than this many seconds left.
 const REFRESH_MARGIN: u64 = 60;
@@ -223,7 +224,7 @@ impl RemoteAuth {
 
     fn drop_tokens(&self) {
         if let Err(e) = self.store.sign_out(&self.server) {
-            eprintln!("Could not save MCP sign-ins: {e}");
+            logging::error!("Could not save MCP sign-ins: {e}");
         }
     }
 }

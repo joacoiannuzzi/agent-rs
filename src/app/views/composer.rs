@@ -30,6 +30,8 @@ pub struct ComposerProps<'a> {
     pub messages: &'a [Message],
     /// Skills that are on, for the `/` menu.
     pub skills: Vec<&'a Skill>,
+    /// The chat folder's files and folders, for the `@` menu.
+    pub files: &'a [String],
 }
 
 /// The composer's text field.
@@ -45,7 +47,7 @@ pub fn show(
     let mut action = None;
     let input_id = input_id();
     take_dropped_and_pasted(ui, composer);
-    // While the skills menu shows, it gets the arrow keys and Enter.
+    // While the skills or files menu shows, it gets the arrow keys and Enter.
     let picking = skill_picker::is_open(ui.ctx());
     if !picking {
         composer.browse_history(ui, props.messages);
@@ -112,7 +114,7 @@ pub fn show(
                         // Tab takes the hint instead of moving focus.
                         .lock_focus(hint.is_some())
                         .desired_width(ui.available_width() - button_size - 8.0);
-                    let output = skill_picker::show(ui, text_edit, &props.skills);
+                    let output = skill_picker::show(ui, text_edit, &props.skills, props.files);
                     composer.galley = Some(output.galley.clone());
                     let edit = output.response.response;
                     if composer.focus {

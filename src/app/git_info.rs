@@ -168,7 +168,7 @@ fn read(dir: &Path) -> Option<GitInfo> {
 }
 
 /// Runs `git -C dir <args>`; its output when it succeeds.
-fn git(dir: &Path, args: &[&str]) -> Option<String> {
+pub(super) fn git(dir: &Path, args: &[&str]) -> Option<String> {
     let mut command = Command::new("git");
     command
         .arg("-C")

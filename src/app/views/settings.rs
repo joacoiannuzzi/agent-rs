@@ -1,4 +1,5 @@
 mod auto_mode;
+mod hooks;
 pub(in crate::app::views) mod saved_rules;
 
 use std::path::Path;
@@ -21,10 +22,16 @@ pub struct SettingsProps<'a> {
     pub models: &'a ModelsState,
     /// Where chats are saved, if anywhere.
     pub chats_dir: Option<&'a Path>,
+    /// Where logs and crash reports are saved, if anywhere.
+    pub logs_dir: Option<&'a Path>,
     pub skills: super::skills_settings::SkillsProps<'a>,
     pub mcp: &'a McpManager,
     /// Commands and MCP tools always allowed in project folders.
     pub saved_rules: &'a crate::permissions::saved::SavedRules,
+    /// The user's hooks, as read from hooks.json.
+    pub hooks: &'a crate::hooks::HookConfig,
+    /// Why hooks.json couldn't be read, if it couldn't.
+    pub hooks_error: Option<&'a str>,
 }
 
 /// The settings window: a list of sections on the left, the chosen one on the right.
@@ -74,6 +81,7 @@ pub fn show(ctx: &egui::Context, state: &mut SettingsUi, props: SettingsProps<'_
                                 Section::Mcp => {
                                     super::mcp_settings::show(ui, props.mcp, &mut actions)
                                 }
+                                Section::Hooks => hooks::show(ui, &props, &mut actions),
                                 Section::Shortcuts => shortcuts(ui),
                                 Section::About => about(ui, &props, &mut actions),
                             }
@@ -97,6 +105,7 @@ fn nav(ui: &mut egui::Ui, section: &mut Section) {
         (Section::Skills, "Skills"),
         (Section::Notifications, "Notifications"),
         (Section::Mcp, "MCP servers"),
+        (Section::Hooks, "Hooks"),
         (Section::Shortcuts, "Keyboard shortcuts"),
         (Section::About, "About"),
     ] {
@@ -286,6 +295,11 @@ fn chats(ui: &mut egui::Ui, props: &SettingsProps<'_>, actions: &mut Vec<Action>
     );
     ui.add_space(14.0);
 
+    if cfg!(unix) {
+        shell(ui, props, actions);
+        ui.add_space(14.0);
+    }
+
     auto_mode::show(ui, props, actions);
     ui.add_space(14.0);
 
@@ -301,6 +315,38 @@ fn chats(ui: &mut egui::Ui, props: &SettingsProps<'_>, actions: &mut Vec<Action>
         "Imports a chat exported as JSON. To export a chat, open its menu \
          (right-click it in the sidebar) and choose Export.",
     );
+}
+
+/// Loading the shell's startup files into commands, how that went, and
+/// reading them again.
+fn shell(ui: &mut egui::Ui, props: &SettingsProps<'_>, actions: &mut Vec<Action>) {
+    use crate::tools::shell_env::{self, Status};
+
+    heading(ui, "Shell");
+    let mut on = props.settings.load_shell_startup;
+    let label = format!("Load shell startup files ({})", shell_env::rc_file());
+    if ui.checkbox(&mut on, label).changed() {
+        actions.push(Action::SetShellStartup(on));
+    }
+    hint(
+        ui,
+        "Commands and MCP servers get the PATH, variables and functions your startup \
+         files set up (nvm, pyenv and the like), read once when agent-rs starts. Aliases, \
+         and functions that replace shell builtins such as cd, are left out so commands \
+         behave as written.",
+    );
+    let status = shell_env::status();
+    ui.horizontal_wrapped(|ui| {
+        hint(ui, &shell_env::describe(&status));
+        if matches!(status, Status::Ready(_) | Status::Failed(_))
+            && ui
+                .small_button("Reload")
+                .on_hover_text("Read your startup files again, after changing them")
+                .clicked()
+        {
+            actions.push(Action::RefreshShellSnapshot);
+        }
+    });
 }
 
 fn notifications(ui: &mut egui::Ui, props: &SettingsProps<'_>, actions: &mut Vec<Action>) {
@@ -383,6 +429,18 @@ fn about(ui: &mut egui::Ui, props: &SettingsProps<'_>, actions: &mut Vec<Action>
             }
         }
         None => hint(ui, "No data folder was found, so chats aren't saved."),
+    }
+    ui.add_space(14.0);
+    heading(ui, "Logs");
+    match props.logs_dir {
+        Some(dir) => {
+            ui.label("Errors and crash reports are written to:");
+            ui.label(RichText::new(dir.display().to_string()).monospace());
+            if ui.button("Open logs folder").clicked() {
+                actions.push(Action::RevealLogsFolder);
+            }
+        }
+        None => hint(ui, "No config folder was found, so logs aren't saved."),
     }
 }
 

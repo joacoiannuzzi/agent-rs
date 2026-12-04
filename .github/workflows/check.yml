@@ -11,13 +11,40 @@ concurrency:
 
 jobs:
   check:
-    name: fmt, clippy, test
-    # macOS needs no extra system libraries for eframe, rfd and notify-rust.
-    runs-on: macos-latest
+    name: fmt, clippy, test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      # macOS needs no extra system libraries. On Linux these are the packages
+      # eframe's README and egui's own CI install. Wayland, X11, xkbcommon and
+      # fontconfig are loaded at run time (dlopen), rfd's default backend is
+      # the XDG desktop portal over a dlopen'd libdbus (no GTK), and
+      # notify-rust talks D-Bus through zbus, so none of them need more.
+      - name: Install system packages (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libxkbcommon-dev libssl-dev
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - run: scripts/check.sh
+
+  windows:
+    name: clippy, test (windows-latest)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --all-targets --locked

@@ -9,7 +9,10 @@ mod checkpoints;
 mod codex;
 mod conversation;
 mod fs_util;
+mod hooks;
+mod logging;
 mod mcp;
+mod mentions;
 mod permissions;
 mod project_docs;
 mod settings;
@@ -20,6 +23,10 @@ mod tools;
 use eframe::egui;
 
 fn main() -> eframe::Result {
+    logging::init();
+    logging::install_panic_hook();
+    logging::info!("agent-rs {} starting", env!("CARGO_PKG_VERSION"));
+
     let viewport = egui::ViewportBuilder::default()
         .with_title("agent-rs")
         .with_inner_size([1000.0, 720.0])
@@ -34,9 +41,13 @@ fn main() -> eframe::Result {
         viewport,
         ..Default::default()
     };
-    eframe::run_native(
+    let result = eframe::run_native(
         "agent-rs",
         options,
         Box::new(|cc| Ok(Box::new(app::AgentApp::new(cc)))),
-    )
+    );
+    if let Err(e) = &result {
+        logging::error!("The window could not run: {e}");
+    }
+    result
 }

@@ -36,6 +36,7 @@ use super::auth::{RemoteAuth, TokenUnavailable};
 use super::client::{Outgoing, Shared};
 use super::config::{HttpConfig, HttpKind, check_url};
 use super::oauth::Challenge;
+use crate::logging;
 
 /// Why a message couldn't be delivered.
 enum SendError {
@@ -130,7 +131,7 @@ impl HttpTransport {
             Err(SendError::SignIn(challenge)) => shared.needs_sign_in(challenge),
             Err(SendError::Failed(error)) => match message.id {
                 Some(id) => shared.resolve(id, Err(error)),
-                None => eprintln!("MCP server at {}: {error}", self.host()),
+                None => logging::warn!("MCP server at {}: {error}", self.host()),
             },
         }
     }

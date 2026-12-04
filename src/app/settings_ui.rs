@@ -10,6 +10,7 @@ use super::action::Action;
 use super::views;
 use crate::chats::{ChatId, ExportFormat, read_export};
 use crate::conversation::{Status, ToolState};
+use crate::logging;
 use crate::tasks::{TaskKind, TaskStatus};
 
 pub const MIN_ZOOM: f32 = 0.8;
@@ -49,6 +50,8 @@ pub enum Section {
     Notifications,
     /// MCP servers and their status.
     Mcp,
+    /// The user's hooks, read-only.
+    Hooks,
     Shortcuts,
     About,
 }
@@ -104,10 +107,16 @@ impl AgentApp {
         });
 
         if self.settings_ui.open {
+            // The Hooks page shows the file as it is now.
+            if self.settings_ui.section == Section::Hooks {
+                self.hooks.refresh();
+            }
+            let logs_dir = logging::logs_dir();
             let props = views::settings::SettingsProps {
                 settings: &self.settings,
                 models: &self.models,
                 chats_dir: self.chats.dir(),
+                logs_dir: logs_dir.as_deref(),
                 skills: views::skills_settings::SkillsProps {
                     catalog: &self.skills.catalog,
                     scanning: self.skills.scanning,
@@ -116,6 +125,8 @@ impl AgentApp {
                 },
                 mcp: self.backend.mcp(),
                 saved_rules: &self.saved_rules,
+                hooks: &self.hooks.config,
+                hooks_error: self.hooks.error.as_deref(),
             };
             actions.extend(views::settings::show(ctx, &mut self.settings_ui, props));
         }
@@ -139,6 +150,16 @@ impl AgentApp {
 
     pub(super) fn set_notifications(&mut self, on: bool) {
         self.settings.notifications = on;
+    }
+
+    /// Turns the shell snapshot on or off for commands started from now on,
+    /// taking it if it's turned on and wasn't taken yet.
+    pub(super) fn set_shell_startup(&mut self, on: bool) {
+        self.settings.load_shell_startup = on;
+        crate::tools::shell_env::set_enabled(on);
+        if on {
+            self.backend.warm_shell_snapshot();
+        }
     }
 
     pub(super) fn close_alert(&mut self) {
@@ -199,6 +220,19 @@ impl AgentApp {
     /// Opens the chats folder in the file manager.
     pub(super) fn reveal_chats_folder(&mut self) {
         let Some(dir) = self.chats.dir().map(Path::to_path_buf) else {
+            return;
+        };
+        if let Err(e) = std::fs::create_dir_all(&dir).and_then(|()| reveal(&dir)) {
+            self.show_alert(
+                "Couldn't open the folder",
+                format!("{}: {e}", dir.display()),
+            );
+        }
+    }
+
+    /// Opens the logs folder in the file manager.
+    pub(super) fn reveal_logs_folder(&mut self) {
+        let Some(dir) = logging::logs_dir() else {
             return;
         };
         if let Err(e) = std::fs::create_dir_all(&dir).and_then(|()| reveal(&dir)) {
@@ -336,7 +370,7 @@ fn send_notification(summary: String, body: String) {
             .body(&body)
             .show();
         if let Err(e) = result {
-            eprintln!("Could not show a notification: {e}");
+            logging::warn!("Could not show a notification: {e}");
         }
     });
 }

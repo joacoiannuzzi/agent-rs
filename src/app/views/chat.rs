@@ -82,6 +82,20 @@ pub struct TranscriptState {
     reveal: Option<usize>,
     /// The open chat's file changes, set by the app before each frame.
     pub changes: changes::TurnChanges,
+    /// The open chat's reply is being tried again, set by the app before
+    /// each frame.
+    pub reconnecting: Option<Reconnecting>,
+}
+
+/// A model request that failed before any output, about to be tried again.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Reconnecting {
+    /// The coming try; the first try is 1.
+    pub attempt: u32,
+    /// Tries in all.
+    pub of: u32,
+    /// Why the last try failed.
+    pub reason: String,
 }
 
 impl TranscriptState {
@@ -145,6 +159,8 @@ struct MessageCtx<'a> {
     matched: bool,
     /// The message holds the current find match.
     current: bool,
+    /// The reply is being tried again; only set on the last message.
+    reconnecting: Option<&'a Reconnecting>,
 }
 
 /// What a click in a message's action row asks for.
@@ -173,6 +189,8 @@ pub fn show(
     let current = state.find.current_message(&matches);
     let query = state.find.active_query().map(str::to_owned);
     let busy = conversation.is_streaming();
+    // A copy: messages borrow the state mutably.
+    let reconnecting = state.reconnecting.clone();
     let top_space = if state.find.open {
         find::CLEARANCE
     } else {
@@ -204,6 +222,7 @@ pub fn show(
                         query: query.as_deref(),
                         matched: matches.binary_search(&index).is_ok(),
                         current: current == Some(index),
+                        reconnecting: reconnecting.as_ref().filter(|_| index + 1 == count),
                     };
                     if let Some(a) = message_block(ui, message, &ctx, cache, state) {
                         action = Some(a);
@@ -687,7 +706,14 @@ fn assistant_parts(
         Some(Part::Search(search)) => !search.done,
         _ => false,
     };
-    if streaming && !tool_busy && !showing_text {
+    if let Some(retry) = ctx.reconnecting.filter(|_| streaming) {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            let text = format!("Reconnecting… (attempt {} of {})", retry.attempt, retry.of);
+            ui.label(RichText::new(text).color(muted))
+                .on_hover_text(&retry.reason);
+        });
+    } else if streaming && !tool_busy && !showing_text {
         ui.horizontal(|ui| {
             ui.spinner();
             ui.label(RichText::new("Thinking…").color(muted));
@@ -948,6 +974,22 @@ fn tool_card(
                         output_scroll(ui, key, &run.output, true);
                     }
                 }
+                ToolState::HookCheck => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(RichText::new("Running your PreToolUse hooks…").color(muted));
+                    });
+                }
+                ToolState::Denied if run.blocked_by_hook() => {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!("Blocked by hook: {}", run.output))
+                                .color(ui.visuals().error_fg_color),
+                        )
+                        .selectable(true)
+                        .wrap(),
+                    );
+                }
                 // The file list above already says what an applied patch did.
                 ToolState::Finished if is_patch && run.exit_code == Some(0) => {
                     if patch.is_some()
@@ -1047,6 +1089,7 @@ fn state_badge(ui: &mut egui::Ui, run: &ToolRun, patch: Option<&changes::PatchSt
     let muted = theme::muted(ui.visuals());
     let error = ui.visuals().error_fg_color;
     let (text, color) = match run.state {
+        ToolState::HookCheck => ("Running hooks".to_owned(), muted),
         ToolState::Pending => ("Needs approval".to_owned(), theme::ACCENT),
         ToolState::Asking => ("Waiting for you".to_owned(), theme::ACCENT),
         ToolState::Running => ("Running".to_owned(), muted),
@@ -1086,6 +1129,7 @@ fn state_badge(ui: &mut egui::Ui, run: &ToolRun, patch: Option<&changes::PatchSt
             Some(code) => (format!("Exit {code}"), error),
             None => ("Stopped".to_owned(), error),
         },
+        ToolState::Denied if run.blocked_by_hook() => ("Blocked by hook".to_owned(), error),
         ToolState::Denied => ("Denied".to_owned(), muted),
         ToolState::Cancelled => ("Not run".to_owned(), muted),
         ToolState::Invalid => ("Invalid call".to_owned(), error),
@@ -1186,6 +1230,7 @@ mod tests {
                             query: None,
                             matched: false,
                             current: false,
+                            reconnecting: None,
                         };
                         let mut cache = CommonMarkCache::default();
                         let message = &conversation.messages()[1];
