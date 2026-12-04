@@ -95,6 +95,9 @@ pub struct AgentApp {
     context: context::ContextState,
     /// Find bar, message being edited and scrolling in the chat view.
     transcript: views::chat::TranscriptState,
+    /// The background tasks pane, shown on the right instead of the
+    /// conversation info panel while open.
+    tasks_pane: Option<views::tasks::TasksPane>,
     /// The guessed next message shown in the empty message box.
     hint: hint::HintState,
     /// Skills found for the open chat's folder.
@@ -160,6 +163,7 @@ impl AgentApp {
             settings_ui: settings_ui::SettingsUi::default(),
             context: context::ContextState::default(),
             transcript: Default::default(),
+            tasks_pane: None,
             hint: Default::default(),
             skills: skills::SkillsState::new(cc.egui_ctx.clone()),
             project_docs: project_docs::ProjectDocsState::new(cc.egui_ctx.clone()),
@@ -349,7 +353,22 @@ impl AgentApp {
             }
             Action::ToggleSidebar => self.settings.sidebar_open = !self.settings.sidebar_open,
             Action::ToggleInspector => {
-                self.settings.inspector_open = !self.settings.inspector_open;
+                // The tasks pane takes the inspector's place; this brings it back.
+                if self.tasks_pane.take().is_some() {
+                    self.settings.inspector_open = true;
+                } else {
+                    self.settings.inspector_open = !self.settings.inspector_open;
+                }
+            }
+            Action::OpenTasks(detail) => {
+                self.tasks_pane = Some(views::tasks::TasksPane { detail });
+            }
+            Action::CloseTasks => self.tasks_pane = None,
+            Action::ToggleTasks => {
+                self.tasks_pane = match self.tasks_pane {
+                    Some(_) => None,
+                    None => Some(views::tasks::TasksPane::default()),
+                };
             }
             Action::Send(text) => self.send(text),
             Action::Stop => self.stop_turn(),
@@ -424,6 +443,7 @@ impl AgentApp {
             Action::DismissPlan(id) => self.dismiss_plan(&id),
             Action::StopTask(id) => self.stop_task_by_user(&id),
             Action::DismissTask(id) => self.tasks.dismiss(&id),
+            Action::ClearEndedTasks(chat_id) => self.tasks.dismiss_ended(&chat_id),
             Action::SendTaskInput(id, text) => self.send_task_input_by_user(&id, &text),
             Action::RefreshSkills => self.refresh_skills(),
             Action::SetProjectInstructions(on) => self.set_project_instructions(on),
@@ -531,7 +551,12 @@ impl AgentApp {
                     account,
                     chat,
                     sidebar_open: self.settings.sidebar_open,
-                    inspector_open: self.settings.inspector_open,
+                    inspector_open: self.settings.inspector_open && self.tasks_pane.is_none(),
+                    tasks_open: self
+                        .current
+                        .as_deref()
+                        .filter(|id| self.tasks.visible(id).next().is_some())
+                        .map(|_| self.tasks_pane.is_some()),
                     theme: self.settings.theme,
                     workspace: views::header::WorkspaceProps {
                         workdir: &workdir,
@@ -543,7 +568,28 @@ impl AgentApp {
                 actions.extend(views::header::show(ui, props));
             });
 
-        if self.settings.inspector_open {
+        if let (Some(pane), Some(chat_id)) = (&self.tasks_pane, self.current.as_deref()) {
+            egui::Panel::right("tasks-pane")
+                .resizable(true)
+                .default_size(400.0)
+                .size_range(300.0..=600.0)
+                .frame(egui::Frame::new().fill(palette.panel).inner_margin(Margin {
+                    left: 12,
+                    right: 8,
+                    top: 6,
+                    bottom: 8,
+                }))
+                .show(ui, |ui| {
+                    let tasks: Vec<&crate::tasks::Task> = self.tasks.visible(chat_id).collect();
+                    actions.extend(views::tasks::pane(
+                        ui,
+                        chat_id,
+                        &tasks,
+                        pane,
+                        &mut self.md_cache,
+                    ));
+                });
+        } else if self.settings.inspector_open {
             egui::Panel::right("inspector")
                 .resizable(true)
                 .default_size(320.0)
@@ -560,6 +606,7 @@ impl AgentApp {
         self.share_context_meter(ui.ctx());
         self.dismiss_hint_if_typed();
         self.transcript.changes = self.turn_changes();
+        self.transcript.plan = self.live_plan();
         self.transcript.reconnecting = self
             .reconnecting
             .clone()
@@ -574,15 +621,6 @@ impl AgentApp {
             }))
             .show_separator_line(false)
             .show(ui, |ui| {
-                if let Some(chat_id) = self.current.as_deref() {
-                    let tasks: Vec<&crate::tasks::Task> = self.tasks.visible(chat_id).collect();
-                    if !tasks.is_empty() {
-                        actions.extend(views::tasks::panel(ui, chat_id, &tasks));
-                    }
-                }
-                if let Some(pinned) = self.pinned_plan() {
-                    actions.extend(views::plan::pinned(ui, &pinned));
-                }
                 let answering = self.waiting_question().is_some();
                 let props = views::composer::ComposerProps {
                     busy: self.is_current_streaming() && !answering,

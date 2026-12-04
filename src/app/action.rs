@@ -27,6 +27,15 @@ pub enum Action {
     StopTask(String),
     /// Hide an ended task from the task list.
     DismissTask(String),
+    /// Hide every ended task of a chat from the task list, by chat id.
+    ClearEndedTasks(String),
+    /// Show the background tasks pane on the right; with a task id, that
+    /// task's details.
+    OpenTasks(Option<String>),
+    /// Back from the background tasks pane to the conversation info panel.
+    CloseTasks,
+    /// Show the background tasks pane, or close it if it shows.
+    ToggleTasks,
     /// Type text into an interactive command: task id, then the text.
     SendTaskInput(String, String),
     DenyTool(String),

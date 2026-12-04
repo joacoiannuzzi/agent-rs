@@ -276,6 +276,11 @@ pub enum Icon {
     Bot,
     /// A pulse line, for activity.
     Pulse,
+    ChevronLeft,
+    /// A filled rounded square, to stop something running.
+    Stop,
+    /// A diamond inside angle brackets, for background tasks.
+    Tasks,
 }
 
 /// A square, frameless icon button that shows a rounded fill on hover.
@@ -685,6 +690,43 @@ pub fn paint_icon(ui: &Ui, icon: Icon, c: Pos2, size: f32, color: Color32) {
                 points.push(inner + vec2(a.cos(), a.sin()) * r);
             }
             painter.add(egui::Shape::closed_line(points, stroke));
+        }
+        Icon::ChevronLeft => {
+            let w = s * 0.3;
+            let h = s * 0.55;
+            painter.line(
+                vec![
+                    pos2(c.x + w, c.y - h),
+                    pos2(c.x - w, c.y),
+                    pos2(c.x + w, c.y + h),
+                ],
+                stroke,
+            );
+        }
+        Icon::Stop => {
+            let r = Rect::from_center_size(c, vec2(s * 1.4, s * 1.4));
+            painter.rect_filled(r, CornerRadius::same(2), color);
+        }
+        Icon::Tasks => {
+            let d = s * 0.45;
+            let diamond = vec![
+                pos2(c.x, c.y - d),
+                pos2(c.x + d, c.y),
+                pos2(c.x, c.y + d),
+                pos2(c.x - d, c.y),
+            ];
+            painter.add(egui::Shape::closed_line(diamond, stroke));
+            for side in [-1.0, 1.0] {
+                let (inner, outer) = (c.x + side * s * 0.62, c.x + side * s * 0.95);
+                painter.line(
+                    vec![
+                        pos2(inner, c.y - s * 0.55),
+                        pos2(outer, c.y),
+                        pos2(inner, c.y + s * 0.55),
+                    ],
+                    stroke,
+                );
+            }
         }
     }
 }

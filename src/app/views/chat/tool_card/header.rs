@@ -37,16 +37,16 @@ pub(super) fn show(ui: &mut egui::Ui, run: &ToolRun, patch: Option<&changes::Pat
             let hover = match run.kind {
                 ToolKind::Agent => {
                     "Keeps working after the call returns; its report comes back \
-                     when it is done. Stop it from the task list above the message box."
+                     when it is done. Stop it from the background tasks pane."
                 }
                 _ if tty => {
                     "Runs in a terminal the agent can keep typing into, with no time \
-                     limit. Type into it or stop it from the task list above the \
-                     message box."
+                     limit. Type into it or stop it from the background tasks \
+                     pane."
                 }
                 _ => {
                     "Keeps running after the call returns, with no time limit. \
-                     Stop it from the task list above the message box."
+                     Stop it from the background tasks pane."
                 }
             };
             ui.label(RichText::new(label).small().color(theme::ACCENT))

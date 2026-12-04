@@ -265,6 +265,15 @@ impl Tasks {
         }
     }
 
+    /// Hides every ended task of chat `chat_id` from the task list.
+    pub fn dismiss_ended(&mut self, chat_id: &str) {
+        for task in &mut self.tasks {
+            if task.chat_id == chat_id && !task.is_running() {
+                task.dismissed = true;
+            }
+        }
+    }
+
     /// What `task_output` tells the model, marking the output as read (and an
     /// ended task as reported).
     pub fn report(&mut self, chat_id: &str, id: &str) -> String {
@@ -450,6 +459,20 @@ mod tests {
             "/p".into(),
             None,
         )
+    }
+
+    #[test]
+    fn clearing_hides_ended_tasks_of_one_chat_only() {
+        let mut tasks = Tasks::default();
+        let running = tasks.start("a", TaskKind::Shell, "top".into(), String::new(), None);
+        let ended = tasks.start("a", TaskKind::Shell, "ls".into(), String::new(), None);
+        tasks.finish(&ended, TaskStatus::Exited(Some(0)), None);
+        let other = tasks.start("b", TaskKind::Shell, "ls".into(), String::new(), None);
+        tasks.finish(&other, TaskStatus::Exited(Some(0)), None);
+        tasks.dismiss_ended("a");
+        let visible: Vec<&str> = tasks.visible("a").map(|t| t.id.as_str()).collect();
+        assert_eq!(visible, [running.as_str()]);
+        assert_eq!(tasks.visible("b").count(), 1);
     }
 
     #[test]

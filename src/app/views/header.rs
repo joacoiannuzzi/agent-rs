@@ -23,6 +23,9 @@ pub struct HeaderProps<'a> {
     pub chat: Option<&'a Chat>,
     pub sidebar_open: bool,
     pub inspector_open: bool,
+    /// Whether the background tasks pane shows; `None` while the open chat
+    /// has no tasks, which hides its button.
+    pub tasks_open: Option<bool>,
     /// The chosen theme; `None` follows the system.
     pub theme: Option<Theme>,
     pub workspace: WorkspaceProps<'a>,
@@ -100,6 +103,19 @@ pub fn show(ui: &mut egui::Ui, props: HeaderProps<'_>) -> Option<Action> {
                 .clicked()
             {
                 action = Some(Action::ToggleInspector);
+            }
+            if let Some(open) = props.tasks_open {
+                let hover = if open {
+                    "Hide background tasks"
+                } else {
+                    "Show background tasks"
+                };
+                if theme::icon_button(ui, Icon::Tasks, 28.0)
+                    .on_hover_text(hover)
+                    .clicked()
+                {
+                    action = Some(Action::ToggleTasks);
+                }
             }
             theme_picker(ui, props.theme, &mut action);
             mcp_sign_in(ui, &props.mcp_sign_in, &mut action);

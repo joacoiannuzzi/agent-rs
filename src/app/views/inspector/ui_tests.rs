@@ -494,14 +494,19 @@ fn running_task_stops_and_expands() {
     click(&mut harness, "Stop");
     let actions = take(&mut harness);
     assert!(matches!(actions.as_slice(), [Action::StopTask(t)] if *t == id));
-    // Stopping doesn't also expand the row.
-    assert!(!shows(&harness, "listening on 3000"));
-
-    click(&mut harness, "npm run dev");
-    assert!(shows(&harness, "listening on 3000"));
-    click(&mut harness, "Review the diff");
-    assert!(shows(&harness, "Looks good"));
+    // Stopping doesn't also open the task.
     assert!(take(&mut harness).is_empty());
+
+    // A running task opens its page in the background tasks pane; the
+    // finished ones, counted in one row, open the pane.
+    assert!(!shows(&harness, "listening on 3000"));
+    click(&mut harness, "npm run dev");
+    let actions = take(&mut harness);
+    assert!(matches!(actions.as_slice(), [Action::OpenTasks(Some(t))] if *t == id));
+    assert!(!has(&harness, "Review the diff"));
+    click(&mut harness, "Finished: 1");
+    let actions = take(&mut harness);
+    assert!(matches!(actions.as_slice(), [Action::OpenTasks(None)]));
 }
 
 #[test]
@@ -935,7 +940,7 @@ fn context_states_read_right() {
 }
 
 #[test]
-fn task_statuses_and_failure_details() {
+fn ended_tasks_are_counted() {
     let mut fixture = Fixture::with_chat();
     let ok = fixture
         .tasks
@@ -969,15 +974,13 @@ fn task_statuses_and_failure_details() {
     fixture
         .tasks
         .finish(&failed, TaskStatus::Failed("no network".into()), None);
-    let mut harness = fixture.harness();
-    for status in ["Exit 0 ·", "Exit 2 ·", "Killed ·", "Stopped ·", "Failed ·"] {
-        assert!(shows(&harness, status), "missing {status}");
-    }
+    let harness = fixture.harness();
+    // How each ended shows in the background tasks pane; here they are counted.
+    assert!(shows(&harness, "Finished: 5"));
+    assert!(shows(&harness, "5 finished"));
     // Nothing runs, so nothing offers Stop.
     assert!(!has(&harness, "Stop"));
     assert!(!shows(&harness, "no network"));
-    click(&mut harness, "Research");
-    assert!(shows(&harness, "no network"));
 }
 
 #[test]

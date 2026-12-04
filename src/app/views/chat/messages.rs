@@ -12,6 +12,7 @@ use super::{Reconnecting, TranscriptState, assistant, changes, find};
 use crate::app::action::Action;
 use crate::app::theme;
 use crate::app::views::attachments;
+use crate::app::views::plan::{self, LivePlan};
 use crate::conversation::{Message, Role};
 
 /// What a message needs to know about the transcript around it.
@@ -30,6 +31,9 @@ pub(super) struct MessageCtx<'a> {
     pub(super) current: bool,
     /// The reply is being tried again; only set on the last message.
     pub(super) reconnecting: Option<&'a Reconnecting>,
+    /// The chat's plan, drawn under this message's content and above its
+    /// action row; only set on the last message.
+    pub(super) plan: Option<&'a LivePlan>,
 }
 
 /// One message with its find highlight and action row, or the inline editor
@@ -55,13 +59,14 @@ pub(super) fn message_block(
             }
             None => {}
         }
+        let action = checklist(ui, ctx);
         ui.add_space(ACTION_ROW_HEIGHT);
-        return None;
+        return action;
     }
 
     if message.notice {
         notice_message(ui, message, ctx);
-        return None;
+        return checklist(ui, ctx);
     }
     // The file changes of the turn this message starts, if it is a user message.
     let turn = match message.role {
@@ -100,6 +105,9 @@ pub(super) fn message_block(
         ui.scroll_to_rect(content, Some(Align::TOP));
     }
 
+    if let Some(a) = checklist(ui, ctx) {
+        action = Some(a);
+    }
     match action_row(ui, message, ctx, top, turn.as_ref()) {
         Some(RowClick::Action(a)) => action = Some(a),
         Some(RowClick::Edit) => {
@@ -113,6 +121,11 @@ pub(super) fn message_block(
         None => {}
     }
     action
+}
+
+/// The plan's checklist, when this is the message it goes under.
+fn checklist(ui: &mut egui::Ui, ctx: &MessageCtx<'_>) -> Option<Action> {
+    ctx.plan.and_then(|live| plan::checklist(ui, live))
 }
 
 /// News the app gave the model about background tasks: one muted line,
@@ -133,6 +146,8 @@ fn notice_message(ui: &mut egui::Ui, message: &Message, ctx: &MessageCtx<'_>) {
             .color(muted),
     )
     .id_salt(("task-notice", ctx.chat_id, ctx.index))
+    // A long command would widen the chat column past its edge.
+    .wrap_mode(egui::TextWrapMode::Truncate)
     .default_open(false)
     .show(ui, |ui| {
         ui.add(

@@ -3,11 +3,11 @@
 mod header;
 mod patch;
 
-use eframe::egui::{self, CornerRadius, Margin, RichText};
+use eframe::egui::{self, CornerRadius, Margin, RichText, Sense, vec2};
 
 use super::{PartKey, auto_note, changes, mcp_card, save_rule};
 use crate::app::action::Action;
-use crate::app::theme;
+use crate::app::theme::{self, Icon};
 use crate::app::views::attachments;
 use crate::app::workspace;
 use crate::conversation::{ToolKind, ToolRun, ToolState};
@@ -208,6 +208,61 @@ pub(super) fn show(
             }
         });
     ui.add_space(4.0);
+    action
+}
+
+/// A sub-agent's call once it started: its description as a quiet link with a
+/// chevron, which opens its page in the background tasks pane, and a spinner
+/// while the turn waits for it. `task` is the sub-agent's task id.
+pub(super) fn agent_link(
+    ui: &mut egui::Ui,
+    run: &ToolRun,
+    task: &str,
+    patch: Option<&changes::PatchState>,
+) -> Option<Action> {
+    let mut action = None;
+    let p = theme::palette(ui.visuals());
+    let title = crate::tools::tasks::SpawnCall::parse(&run.arguments)
+        .map(|call| call.description)
+        .unwrap_or_else(|_| run.command.clone());
+    ui.add_space(2.0);
+    ui.horizontal(|ui| {
+        let galley = theme::plain_galley(
+            ui,
+            RichText::new(&title).size(15.5),
+            ui.available_width() - 60.0,
+        );
+        let size = vec2(galley.size().x + 18.0, galley.size().y.max(20.0));
+        let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, &title));
+        let color = if response.hovered() { p.text } else { p.muted };
+        let text_pos = egui::pos2(rect.left(), rect.center().y - galley.size().y / 2.0);
+        let chevron = egui::pos2(rect.left() + galley.size().x + 10.0, rect.center().y);
+        ui.painter().galley(text_pos, galley, color);
+        theme::paint_icon(ui, Icon::ChevronRight, chevron, 13.0, color);
+        if response
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text("Show this sub-agent in the background tasks")
+            .clicked()
+        {
+            action = Some(Action::OpenTasks(Some(task.to_owned())));
+        }
+        if run.state == ToolState::Running {
+            ui.add(egui::Spinner::new().size(13.0));
+        } else if run.exit_code.is_some_and(|code| code != 0) {
+            ui.label(
+                RichText::new("Failed")
+                    .small()
+                    .color(ui.visuals().error_fg_color),
+            );
+        }
+    });
+    if patch.is_some()
+        && let Some(a) = changes::review_patch_button(ui, &run.call_id)
+    {
+        action = Some(a);
+    }
+    ui.add_space(2.0);
     action
 }
 

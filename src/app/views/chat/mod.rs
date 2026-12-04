@@ -16,6 +16,8 @@ mod tool_card;
 #[cfg(test)]
 mod ui_tests;
 
+pub(super) use assistant::markdown;
+
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, FontId, Id, Key, KeyboardShortcut, Modifiers,
     Order, Rect, RichText, Sense, pos2, vec2,
@@ -76,6 +78,9 @@ pub struct TranscriptState {
     /// The open chat's reply is being tried again, set by the app before
     /// each frame.
     pub reconnecting: Option<Reconnecting>,
+    /// The open chat's plan for the checklist under the latest message, set
+    /// by the app before each frame.
+    pub plan: Option<super::plan::LivePlan>,
 }
 
 /// A model request that failed before any output, about to be tried again.
@@ -157,6 +162,7 @@ pub fn show(
     let busy = conversation.is_streaming() || storage_busy;
     // A copy: messages borrow the state mutably.
     let reconnecting = state.reconnecting.clone();
+    let plan = state.plan.clone().filter(|_| !conversation.is_empty());
     let top_space = if state.find.open {
         find::CLEARANCE
     } else {
@@ -189,6 +195,7 @@ pub fn show(
                         matched: matches.binary_search(&index).is_ok(),
                         current: current == Some(index),
                         reconnecting: reconnecting.as_ref().filter(|_| index + 1 == count),
+                        plan: plan.as_ref().filter(|_| index + 1 == count),
                     };
                     if let Some(a) = message_block(ui, message, &ctx, cache, state) {
                         action = Some(a);

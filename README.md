@@ -231,7 +231,7 @@ src/
     checkpoints/background/disk.rs  worker-owned history, blobs, diffs and safe reverts
     checkpoints/background/completion.rs  applies matching results and guards rewinds
     checkpoints/background/tests.rs  ordering, stale confirmations and corrupt history
-    ui_tools.rs      pinned plan, answering questions, 1–4 shortcuts
+    ui_tools.rs      the plan under the latest message, answering questions, 1–4 shortcuts
     skills.rs        skill scans off the UI thread, on/off, load_skill runs
     project_docs.rs  project instructions read off the UI thread, per folder
     action.rs        actions views emit
@@ -247,8 +247,9 @@ src/
                      file_picker: the @ menu's files), attachments,
                      context meter and panel, settings (+ skills_settings,
                      mcp_settings, mcp_dialog, settings/hooks),
-                     plan (pinned list and transcript note), question card,
-                     tasks (background task list above the composer),
+                     plan (checklist under the latest message and transcript
+                     note), question card, tasks/ (background tasks pane: mod
+                     lists them, row: a task's card, detail: a task's page),
                      inspector/ (conversation info panel: overview, context,
                      activity, environment)
 ```
@@ -363,8 +364,8 @@ typing into one needs approval too (the card shows the keys, Enter as ⏎ and Ct
 except in Bypass mode, and in Auto mode the safety check sees the keys and the command they
 go to. **Always allow** on such a card lets the model type into that command without asking
 while it runs. Reading with an empty `write_stdin` needs no approval. You can type into a
-running one yourself: expand it in the task list for a line that sends text and Enter, and
-**^C** and **^D** buttons.
+running one yourself: open it in the background tasks pane for a line that sends text and
+Enter, and **^C** and **^D** buttons.
 
 `spawn_agent` hands a self-contained task to a sub-agent: a model loop of its own, with a
 fresh context and the chat's folder. The model can start several in one round to work side
@@ -381,12 +382,22 @@ and the sub-agent is told why. The mode is checked at each call, so switching mo
 running sub-agents; the MCP tools are those connected when it started. A sub-agent gets 40
 rounds of tool calls (`max_rounds` raises that, up to 100); when they run out it is asked for
 a report of what it got done, which comes back marked as possibly unfinished. By default the
-call waits for the sub-agent's report (its card shows the log as it works); with
-`run_in_background: true` it returns at once.
+call waits for the sub-agent's report; with `run_in_background: true` it returns at once.
+Either way the transcript shows the sub-agent as a quiet link with its description (a spinner
+while the reply waits for it), which opens its page in the background tasks pane.
 
-The open chat's tasks are listed above the message box: what each one is (with a
-sub-agent's model), how long it has run (and a sub-agent's current step), or how it ended. Click one for its output, log and
-report; **Stop** ends it, × hides an ended one. When a background task ends, the model is
+The open chat's tasks are listed in the **background tasks pane**, which takes the place of
+the conversation info panel on the right. Open it from the header's tasks button (shown while
+the chat has tasks), from a task in the info panel, from a sub-agent's link in the transcript,
+or from the plan's "1 sub-agent working" chip; × or the info panel button goes back. Running
+tasks come first, each a card with its time (and a sub-agent's current step) and a stop
+button; then the finished ones, newest first and ten at a time (**Show more**), under a
+header that folds them, with how they ended when it wasn't well. A finished command's card
+opens in place to show the command and its output. A sub-agent, or a command still running,
+opens its own page: a sub-agent's prompt (cut to a few lines until **Show more**), model,
+current step or how it ended, its log (what it wrote, files it read, commands in boxes, files
+its patches changed) and report, both rendered as Markdown; a command's folder and output as it grows. The trash button
+hides every finished task; right-click one card to hide just it. When a background task ends, the model is
 told in a `<task-notification>` message (shown in the chat as a folded *Background task
 update* line). If no reply is in progress it gets a turn right away to act on it, even in a
 chat that isn't open; otherwise the news waits for the reply in progress to end, or goes
@@ -400,9 +411,11 @@ to the next launch.
 ## Plans and questions
 
 For tasks with several steps the model keeps a plan with `update_plan` (the Codex CLI's
-tool): a checklist pinned above the composer, with "3 of 5 done" in its header. Click the
-header to fold it, or × to hide it until the model changes it; it also goes away once every
-step is done and the reply has ended. The transcript shows a one-line note at each update.
+tool): a checklist card under the latest message, above its copy and retry buttons, a check in a filled circle for each step
+done, a ring with dots for the one in progress and an empty ring for the rest. While
+sub-agents work, a "2 sub-agents working" chip under the step in progress opens the
+background tasks pane. The × that shows on hover hides the plan until the model changes it;
+it also goes away once every step is done and the reply has ended. The transcript shows a one-line note at each update.
 The plan is saved with the chat.
 
 When the model needs a decision it calls `ask_user`: the reply pauses on a card with one
@@ -760,7 +773,9 @@ the chat, in flat sections of icon rows:
 - **Context**: how full the window is, as a bar split by what fills it with a color legend
   (system prompt, tool definitions, your messages, replies, tool calls and results…), with
   **Compact** and **Details**.
-- **Background tasks** (output, reports, **Stop**) and the **Plan**, when there are any.
+- **Background tasks**: the running ones with their time and **Stop**, and a count of the
+  finished ones; any of them opens the background tasks pane. Then the **Plan**, when there
+  are any.
 - **Environment**: the folder (a menu to reveal it, copy its path, change it or use it for
   new chats), its git branch, uncommitted changes and last commit, the system, and the
   project instructions files sent to the model.

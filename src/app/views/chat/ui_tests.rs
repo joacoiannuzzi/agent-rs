@@ -209,6 +209,7 @@ fn inline_editor_sends_an_image_without_text_but_not_an_empty_message() {
                         matched: false,
                         current: false,
                         reconnecting: None,
+                        plan: None,
                     };
                     if let Some(editor::EditOutcome::Send(text)) =
                         editor::edit_box(ui, edit, &ctx, &conversation.messages()[0])
@@ -323,6 +324,7 @@ fn a_paused_reply_offers_continue() {
                         matched: false,
                         current: false,
                         reconnecting: None,
+                        plan: None,
                     };
                     let mut cache = CommonMarkCache::default();
                     let message = &conversation.messages()[1];
@@ -353,4 +355,91 @@ fn a_paused_reply_offers_continue() {
             ));
         }
     }
+}
+
+/// A started sub-agent shows as a link to its page in the background tasks
+/// pane, and the plan as a checklist under the latest message.
+#[test]
+fn sub_agents_link_to_the_tasks_pane_and_the_plan_follows_the_reply() {
+    let mut fixture = Fixture::default();
+    fixture.conversation.push_user("Check the rules".into());
+    fixture.conversation.start_reply();
+    fixture
+        .conversation
+        .streaming_reply()
+        .unwrap()
+        .parts
+        .push(Part::Tool(ToolRun {
+            call_id: "call-1".into(),
+            name: "spawn_agent".into(),
+            arguments: r#"{"description":"Adversarial check","prompt":"Break the rules"}"#.into(),
+            kind: ToolKind::Agent,
+            custom: false,
+            command: "Adversarial check".into(),
+            workdir: None,
+            state: ToolState::Running,
+            output: String::new(),
+            exit_code: None,
+            result: None,
+            auto_approved: false,
+            auto_check: Default::default(),
+            task: Some("agent-1".into()),
+            image: None,
+        }));
+    fixture.transcript.plan = Some(crate::app::views::plan::LivePlan {
+        chat_id: "chat".into(),
+        plan: crate::tools::plan::Plan {
+            explanation: None,
+            steps: vec![crate::tools::plan::PlanStep {
+                step: "Review the fix".into(),
+                status: crate::tools::plan::StepStatus::InProgress,
+            }],
+            dismissed: false,
+        },
+        agents: 1,
+    });
+    let mut harness = fixture.harness();
+    let link = harness.get_by_label("Adversarial check").rect();
+    let step = harness.get_by_label("Review the fix").rect();
+    assert!(step.top() > link.bottom(), "the plan sits under the reply");
+    harness.get_by_label("Adversarial check").click();
+    harness.run_ok();
+    assert!(matches!(
+        harness.state().actions.as_slice(),
+        [Action::OpenTasks(Some(id))] if id == "agent-1"
+    ));
+}
+
+#[test]
+fn the_plan_sits_between_the_reply_and_its_actions() {
+    let mut fixture = Fixture::default();
+    fixture.conversation.push_user("Fix it".into());
+    fixture.conversation.start_reply();
+    fixture
+        .conversation
+        .streaming_reply()
+        .expect("a reply was started")
+        .push_text("Working on it.");
+    fixture.conversation.finish_reply(Status::Done);
+    fixture.transcript.plan = Some(crate::app::views::plan::LivePlan {
+        chat_id: "chat".into(),
+        plan: crate::tools::plan::Plan {
+            explanation: None,
+            steps: vec![crate::tools::plan::PlanStep {
+                step: "Write the fix".into(),
+                status: crate::tools::plan::StepStatus::InProgress,
+            }],
+            dismissed: false,
+        },
+        agents: 0,
+    });
+    let harness = fixture.harness();
+    let reply = harness.get_by_label("Working on it.").rect();
+    let step = harness.get_by_label("Write the fix").rect();
+    let copy = harness.get_by_label("Copy").rect();
+    assert!(step.top() > reply.bottom(), "the plan follows the reply");
+    assert!(
+        copy.top() > step.bottom(),
+        "the reply's actions follow the plan"
+    );
 }

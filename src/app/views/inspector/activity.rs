@@ -1,26 +1,22 @@
-//! The conversation info panel's activity pieces: the chat's background
-//! tasks, its plan, and the tool calls the model made last.
+//! The conversation info panel's activity pieces: a summary of the chat's
+//! background tasks, its plan, and the tool calls the model made last.
 
 use std::cmp::Reverse;
 use std::time::Duration;
 
-use eframe::egui::{self, Color32, CornerRadius, Id, Margin, RichText, Sense};
+use eframe::egui::{self, Color32, CornerRadius, RichText, Sense};
 use eframe::egui::{Stroke, vec2};
 
-use super::{InspectorProps, Lead, empty, item_with, section};
+use super::{InspectorProps, Lead, empty, item, item_with, section};
 use crate::app::action::Action;
 use crate::app::theme::{self, Icon};
 use crate::app::views::chat::{SUCCESS, runs_in_background};
 use crate::app::views::tasks::first_line;
 use crate::conversation::{Message, ToolKind, ToolRun, ToolState};
-use crate::tasks::{Task, TaskKind, TaskStatus, format_duration};
+use crate::tasks::{Task, TaskKind, format_duration};
 use crate::tools::patch;
 use crate::tools::plan::{Plan, PlanStep, StepStatus};
 
-/// Lines of a task's output shown when its row is open.
-const OUTPUT_LINES: usize = 15;
-/// Tallest a task's output or report grows before it scrolls.
-const MAX_OUTPUT_HEIGHT: f32 = 160.0;
 /// Tool calls listed under "Recent".
 const RECENT_TOOLS: usize = 6;
 /// Size of the marker before each plan step.
@@ -29,212 +25,106 @@ const MARKER: f32 = 14.0;
 // ---------------------------------------------------------------------------
 // Background tasks
 
-/// Every task of the chat: running ones first, then the latest to end.
-/// Hidden while the chat has none.
+/// The chat's running tasks, each with its time and a stop button, then one
+/// row counting the finished ones. Any row opens the background tasks pane.
+/// Hidden while the chat has none the user hasn't hidden.
 pub(super) fn tasks(ui: &mut egui::Ui, props: &InspectorProps<'_>, actions: &mut Vec<Action>) {
-    if props.tasks.is_empty() {
+    let shown: Vec<&Task> = props
+        .tasks
+        .iter()
+        .copied()
+        .filter(|t| !t.dismissed)
+        .collect();
+    if shown.is_empty() {
         return;
     }
-    if props.tasks.iter().any(|t| t.is_running()) {
+    // Newest first; `shown` comes oldest first, so ties keep the later one on top.
+    let mut running: Vec<&Task> = shown
+        .iter()
+        .rev()
+        .copied()
+        .filter(|t| t.is_running())
+        .collect();
+    running.sort_by_key(|t| Reverse(t.started));
+    if !running.is_empty() {
         // Elapsed times tick.
         ui.ctx().request_repaint_after(Duration::from_secs(1));
     }
-    let summary = tasks_summary(&props.tasks);
+    let summary = tasks_summary(&shown);
     section(ui, "Background tasks", summary.as_deref(), |ui| {
-        for task in ordered_tasks(&props.tasks) {
+        for task in &running {
             if let Some(action) = task_row(ui, task) {
                 actions.push(action);
+            }
+        }
+        let finished = shown.len() - running.len();
+        if finished > 0 {
+            let row = item(
+                ui,
+                Lead::Icon(Icon::Tasks),
+                format!("Finished: {finished}"),
+                None,
+                Sense::click(),
+            )
+            .on_hover_text("Show the background tasks");
+            if row.clicked() {
+                actions.push(Action::OpenTasks(None));
             }
         }
     });
 }
 
-/// One task: its kind as an icon, its title, and how it's doing; click to
-/// show the end of its output, or a sub-agent's report.
+/// A running task: its kind as an icon, its title, its time and a stop
+/// button; click to see it in the background tasks pane.
 fn task_row(ui: &mut egui::Ui, task: &Task) -> Option<Action> {
     let mut action = None;
-    let expanded_id = Id::unique(("inspector-task", &task.id));
-    let mut expanded = ui.data_mut(|d| *d.get_temp_mut_or(expanded_id, false));
     let muted = theme::muted(ui.visuals());
     let icon = match task.kind {
         TaskKind::Shell => Icon::Terminal,
-        TaskKind::Agent => Icon::Bot,
+        TaskKind::Agent => Icon::Tasks,
     };
     let title = match task.kind {
         TaskKind::Shell => RichText::new(first_line(&task.title)).monospace(),
         TaskKind::Agent => RichText::new(first_line(&task.title)),
     };
-    let kind = match task.kind {
-        TaskKind::Shell if task.interactive => "Terminal",
-        TaskKind::Shell => "Shell",
-        TaskKind::Agent => "Sub-agent",
-    };
     let row = item_with(ui, Lead::Icon(icon), title, Sense::click(), |ui| {
-        if task.is_running() {
-            let stop = theme::soft_button(ui, "Stop").on_hover_text(match task.kind {
+        let (rect, stop) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::click());
+        stop.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Stop"));
+        let p = theme::palette(ui.visuals());
+        if stop.hovered() {
+            ui.painter()
+                .rect_filled(rect, CornerRadius::same(6), p.row_selected);
+        }
+        theme::paint_icon(ui, Icon::Stop, rect.center(), 12.0, p.strong);
+        let stop = stop
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(match task.kind {
                 TaskKind::Shell => "Kill the command and what it started",
                 TaskKind::Agent => "End the sub-agent",
             });
-            if stop.clicked() {
-                action = Some(Action::StopTask(task.id.clone()));
-            }
+        if stop.clicked() {
+            action = Some(Action::StopTask(task.id.clone()));
         }
-        task_status(ui, task);
+        ui.label(
+            RichText::new(format_duration(task.elapsed()))
+                .size(12.0)
+                .color(muted),
+        );
     })
-    .on_hover_text(format!("{kind} {}\n{}", task.id, task.title));
+    .on_hover_text(&task.title);
     if row.clicked() && action.is_none() {
-        expanded = !expanded;
-        ui.data_mut(|d| d.insert_temp(expanded_id, expanded));
-    }
-    if task.is_running()
-        && let Some(activity) = &task.activity
-    {
-        ui.horizontal(|ui| {
-            ui.add_space(32.0);
-            ui.add(
-                egui::Label::new(RichText::new(first_line(activity)).size(12.0).color(muted))
-                    .truncate(),
-            )
-            .on_hover_text(activity);
-        });
-        ui.add_space(4.0);
-    }
-    if expanded {
-        task_details(ui, task);
+        action = Some(Action::OpenTasks(Some(task.id.clone())));
     }
     action
 }
 
-/// How the task is doing: a spinner and its time while it runs, or how it
-/// ended, after a colored dot.
-fn task_status(ui: &mut egui::Ui, task: &Task) {
-    let visuals = ui.visuals();
-    let (muted, error) = (theme::muted(visuals), visuals.error_fg_color);
-    let elapsed = format_duration(task.elapsed());
-    let (text, color, tint): (String, Color32, bool) = match &task.status {
-        TaskStatus::Running => {
-            ui.add(egui::Spinner::new().size(12.0));
-            ui.label(RichText::new(elapsed).size(12.0).color(muted));
-            return;
-        }
-        TaskStatus::Exited(Some(0)) => (format!("Exit 0 · {elapsed}"), SUCCESS, false),
-        TaskStatus::Exited(Some(code)) => (format!("Exit {code} · {elapsed}"), error, true),
-        TaskStatus::Exited(None) => (format!("Killed · {elapsed}"), error, true),
-        TaskStatus::Done => (format!("Done · {elapsed}"), SUCCESS, false),
-        TaskStatus::Failed(_) => (format!("Failed · {elapsed}"), error, true),
-        TaskStatus::Stopped { .. } => (format!("Stopped · {elapsed}"), muted, false),
-    };
-    let label = theme::status_label(ui, &text, color, tint);
-    if let TaskStatus::Failed(reason) = &task.status {
-        label.on_hover_text(reason);
-    }
-}
-
-/// Under an open task: why it failed, and a sub-agent's report or the last
-/// lines of its output, in a code block.
-fn task_details(ui: &mut egui::Ui, task: &Task) {
-    let muted = theme::muted(ui.visuals());
-    let fill = if ui.visuals().dark_mode {
-        Color32::from_black_alpha(60)
-    } else {
-        Color32::from_black_alpha(8)
-    };
-    ui.add_space(2.0);
-    ui.horizontal(|ui| {
-        ui.add_space(8.0);
-        egui::Frame::new()
-            .fill(fill)
-            .corner_radius(CornerRadius::same(8))
-            .inner_margin(Margin::symmetric(10, 8))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width() - 4.0);
-                ui.spacing_mut().item_spacing.y = 4.0;
-                if let TaskStatus::Failed(reason) = &task.status {
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(reason)
-                                .size(12.0)
-                                .color(ui.visuals().error_fg_color),
-                        )
-                        .wrap(),
-                    );
-                }
-                if let Some(report) = task
-                    .result
-                    .as_deref()
-                    .filter(|_| task.kind == TaskKind::Agent)
-                {
-                    egui::ScrollArea::vertical()
-                        .id_salt(("inspector-task-report", &task.id))
-                        .max_height(MAX_OUTPUT_HEIGHT)
-                        .show(ui, |ui| {
-                            ui.add(
-                                egui::Label::new(RichText::new(report).size(12.0))
-                                    .selectable(true)
-                                    .wrap(),
-                            );
-                        });
-                    return;
-                }
-                let output = tail_lines(&task.output, OUTPUT_LINES);
-                if output.trim().is_empty() {
-                    let note = if task.is_running() {
-                        "No output yet."
-                    } else {
-                        "No output."
-                    };
-                    ui.label(RichText::new(note).size(12.0).color(muted));
-                    return;
-                }
-                egui::ScrollArea::vertical()
-                    .id_salt(("inspector-task-output", &task.id))
-                    .max_height(MAX_OUTPUT_HEIGHT)
-                    .stick_to_bottom(task.is_running())
-                    .show(ui, |ui| {
-                        ui.add(
-                            egui::Label::new(RichText::new(output).monospace().size(11.0))
-                                .selectable(true)
-                                .wrap(),
-                        );
-                    });
-            });
-    });
-    ui.add_space(6.0);
-}
-
-/// "2 running" while any run, else "3 ended"; nothing without tasks.
+/// "2 running" while any run, else "3 finished"; nothing without tasks.
 fn tasks_summary(tasks: &[&Task]) -> Option<String> {
     let running = tasks.iter().filter(|t| t.is_running()).count();
     match (running, tasks.len()) {
         (_, 0) => None,
-        (0, ended) => Some(format!("{ended} ended")),
+        (0, ended) => Some(format!("{ended} finished")),
         (running, _) => Some(format!("{running} running")),
-    }
-}
-
-/// Running tasks first (newest first), then ended ones, the latest to end
-/// first. `tasks` come oldest first; ties keep the later one on top.
-fn ordered_tasks<'a>(tasks: &[&'a Task]) -> Vec<&'a Task> {
-    let mut ordered: Vec<(usize, &Task)> = tasks.iter().copied().enumerate().collect();
-    ordered.sort_by_key(|&(i, t)| {
-        (
-            !t.is_running(),
-            Reverse(t.ended.unwrap_or(t.started)),
-            Reverse(i),
-        )
-    });
-    ordered.into_iter().map(|(_, t)| t).collect()
-}
-
-/// The last `lines` lines of `text`, without the final line break.
-fn tail_lines(text: &str, lines: usize) -> &str {
-    let text = text.trim_end_matches(['\n', '\r']);
-    if lines == 0 {
-        return "";
-    }
-    match text.match_indices('\n').rev().nth(lines - 1) {
-        Some((at, _)) => &text[at + 1..],
-        None => text,
     }
 }
 
@@ -544,7 +434,7 @@ fn tool_state(run: &ToolRun) -> (String, Tone) {
 mod tests {
     use super::*;
     use crate::conversation::{Conversation, Part, Status};
-    use crate::tasks::Tasks;
+    use crate::tasks::{TaskStatus, Tasks};
 
     fn run(call_id: &str, kind: ToolKind, state: ToolState, exit_code: Option<i32>) -> ToolRun {
         ToolRun {
@@ -578,39 +468,16 @@ mod tests {
     }
 
     #[test]
-    fn lists_running_tasks_first_then_latest_ended() {
-        let mut tasks = Tasks::default();
-        let a = tasks.start("c", TaskKind::Shell, "a".into(), String::new(), None);
-        let b = tasks.start("c", TaskKind::Agent, "b".into(), String::new(), None);
-        let c = tasks.start("c", TaskKind::Shell, "c".into(), String::new(), None);
-        let d = tasks.start("c", TaskKind::Shell, "d".into(), String::new(), None);
-        // `c` ends before `a`.
-        tasks.finish(&c, TaskStatus::Exited(Some(0)), None);
-        tasks.finish(&a, TaskStatus::Exited(Some(1)), None);
-        let all: Vec<&Task> = tasks.for_chat("c").collect();
-        let ids: Vec<&str> = ordered_tasks(&all).iter().map(|t| t.id.as_str()).collect();
-        assert_eq!(ids, [d.as_str(), b.as_str(), a.as_str(), c.as_str()]);
-        assert_eq!(tasks_summary(&all).as_deref(), Some("2 running"));
-    }
-
-    #[test]
-    fn summarizes_ended_tasks() {
+    fn summarizes_tasks() {
         let mut tasks = Tasks::default();
         assert_eq!(tasks_summary(&[]), None);
         let a = tasks.start("c", TaskKind::Shell, "a".into(), String::new(), None);
         tasks.finish(&a, TaskStatus::Done, None);
         let all: Vec<&Task> = tasks.for_chat("c").collect();
-        assert_eq!(tasks_summary(&all).as_deref(), Some("1 ended"));
-    }
-
-    #[test]
-    fn keeps_the_last_lines_of_output() {
-        assert_eq!(tail_lines("a\nb\nc\n", 2), "b\nc");
-        assert_eq!(tail_lines("a\nb\nc", 3), "a\nb\nc");
-        assert_eq!(tail_lines("a\nb", 10), "a\nb");
-        assert_eq!(tail_lines("one", 1), "one");
-        assert_eq!(tail_lines("", 5), "");
-        assert_eq!(tail_lines("a\nb", 0), "");
+        assert_eq!(tasks_summary(&all).as_deref(), Some("1 finished"));
+        tasks.start("c", TaskKind::Agent, "b".into(), String::new(), None);
+        let all: Vec<&Task> = tasks.for_chat("c").collect();
+        assert_eq!(tasks_summary(&all).as_deref(), Some("1 running"));
     }
 
     #[test]

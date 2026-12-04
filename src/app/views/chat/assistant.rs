@@ -46,12 +46,7 @@ pub(super) fn parts(
                         ui.add(egui::Label::new(RichText::new(text).color(muted)).selectable(true));
                     });
             }
-            Part::Text(text) => {
-                CommonMarkViewer::new()
-                    .syntax_theme_dark(CODE_THEME_DARK)
-                    .syntax_theme_light(CODE_THEME_LIGHT)
-                    .show(ui, cache, text);
-            }
+            Part::Text(text) => markdown(ui, cache, text),
             Part::Tool(run) => {
                 let shortcuts = first_pending == Some(run.call_id.as_str());
                 let patch = changes.patches.get(&run.call_id);
@@ -65,6 +60,14 @@ pub(super) fn parts(
                         None
                     }
                     ToolKind::Ask => question::card(ui, run),
+                    ToolKind::Agent
+                        if matches!(run.state, ToolState::Running | ToolState::Finished) =>
+                    {
+                        match &run.task {
+                            Some(task) => tool_card::agent_link(ui, run, task, patch),
+                            None => tool_card::show(ui, key, run, shortcuts, patch),
+                        }
+                    }
                     _ => tool_card::show(ui, key, run, shortcuts, patch),
                 };
                 if let Some(a) = card {
@@ -170,4 +173,12 @@ fn web_search_row(ui: &mut egui::Ui, search: &WebSearch, streaming: bool) {
             );
         }
     });
+}
+
+/// Renders `text` as Markdown, with code in the transcript's colors.
+pub(in crate::app::views) fn markdown(ui: &mut egui::Ui, cache: &mut CommonMarkCache, text: &str) {
+    CommonMarkViewer::new()
+        .syntax_theme_dark(CODE_THEME_DARK)
+        .syntax_theme_light(CODE_THEME_LIGHT)
+        .show(ui, cache, text);
 }

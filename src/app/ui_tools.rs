@@ -1,4 +1,4 @@
-//! Interface tools in the app: the plan pinned above the composer, and
+//! Interface tools in the app: the plan under the latest message, and
 //! questions the model waits on (answered by a click, a number key, or a
 //! message from the composer).
 
@@ -7,21 +7,14 @@ use eframe::egui::{self, Event, Key, Modifiers};
 use super::AgentApp;
 use super::action::Action;
 use super::views::composer;
+use super::views::plan::LivePlan;
 use crate::attachment::Attachment;
 use crate::conversation::{ToolRun, ToolState};
-use crate::tools::plan::Plan;
+use crate::tasks::TaskKind;
 use crate::tools::ui;
 
 /// Keys that pick a question's options, in order.
 const OPTION_KEYS: [Key; 4] = [Key::Num1, Key::Num2, Key::Num3, Key::Num4];
-
-/// The open chat's plan, as the view above the composer needs it.
-pub struct PinnedPlan<'a> {
-    pub chat_id: &'a str,
-    pub plan: &'a Plan,
-    /// The chat's turn is in progress.
-    pub running: bool,
-}
 
 impl AgentApp {
     /// Applies what an interface tool call does to its chat as it arrives.
@@ -110,15 +103,19 @@ impl AgentApp {
     }
 
     /// The open chat's plan, unless the user closed it or it is done and the
-    /// turn has ended.
-    pub(super) fn pinned_plan(&self) -> Option<PinnedPlan<'_>> {
+    /// turn has ended, with how many of its sub-agents are working.
+    pub(super) fn live_plan(&self) -> Option<LivePlan> {
         let chat_id = self.current.as_deref()?;
         let plan = self.chats.get(chat_id)?.plan.as_ref()?;
         let running = self.streaming.as_deref() == Some(chat_id);
-        plan.is_pinned(running).then_some(PinnedPlan {
-            chat_id,
-            plan,
-            running,
+        plan.is_pinned(running).then(|| LivePlan {
+            chat_id: chat_id.to_owned(),
+            plan: plan.clone(),
+            agents: self
+                .tasks
+                .for_chat(chat_id)
+                .filter(|t| t.kind == TaskKind::Agent && t.is_running())
+                .count(),
         })
     }
 
