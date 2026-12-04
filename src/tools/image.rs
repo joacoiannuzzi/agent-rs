@@ -92,13 +92,12 @@ impl Viewed {
 /// re-encoding it when the model can't take it as it is. Blocking.
 pub fn load(path: &Path) -> Result<Viewed, String> {
     let shown = path.display();
-    let mut file = File::open(path).map_err(|e| format!("Could not open {shown}: {e}"))?;
-    let meta = file
-        .metadata()
-        .map_err(|e| format!("Could not open {shown}: {e}"))?;
+    // Checked before opening: Windows refuses to open a folder as a file.
+    let meta = std::fs::metadata(path).map_err(|e| format!("Could not open {shown}: {e}"))?;
     if meta.is_dir() {
         return Err(format!("{shown} is a directory, not an image."));
     }
+    let mut file = File::open(path).map_err(|e| format!("Could not open {shown}: {e}"))?;
     let mut header = [0u8; 32];
     let read = file.read(&mut header).unwrap_or(0);
     let format = image::guess_format(&header[..read])
@@ -245,7 +244,9 @@ mod tests {
         let output = call.run(&dir);
         assert!(output.ok, "{}", output.text);
         let image = output.image.unwrap();
-        assert_eq!(image.path, Some(file.display().to_string()));
+        // Compared as paths: on Windows the folder and `shots/a.png` join
+        // with mixed separators.
+        assert_eq!(image.path.as_deref().map(Path::new), Some(file.as_path()));
 
         let absolute = json!({ "path": file.display().to_string() }).to_string();
         let output = FileCall::parse(NAME, &absolute)

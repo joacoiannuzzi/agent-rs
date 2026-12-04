@@ -177,7 +177,7 @@ pub fn matching<'a>(skills: &[&'a Skill], typed: &str) -> Vec<&'a Skill> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     use super::super::Source;
     use super::*;
@@ -225,7 +225,8 @@ mod tests {
     fn attaches_and_restores_skills() {
         let pdf = skill("pdf", "d");
         let attached = attachment(&pdf, "Skill: pdf\n…".into());
-        assert_eq!(attached.path.as_deref(), Some("/skills/pdf/SKILL.md"));
+        let file = Path::new("/skills/pdf").join("SKILL.md");
+        assert_eq!(attached.path, Some(file.display().to_string()));
         assert!(inline("pdf", "body\n").ends_with("<skill name=\"pdf\">\nbody\n</skill>"));
         assert_eq!(
             command_text("fill it", std::slice::from_ref(&attached)),
