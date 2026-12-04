@@ -145,6 +145,16 @@ struct Edit {
     focus: bool,
 }
 
+impl Edit {
+    fn new(index: usize, message: &Message) -> Self {
+        Self {
+            index,
+            text: crate::skills::prompt::command_text(&message.text(), &message.attachments),
+            focus: true,
+        }
+    }
+}
+
 /// What a message needs to know about the transcript around it.
 struct MessageCtx<'a> {
     chat_id: Option<&'a str>,
@@ -312,7 +322,7 @@ fn message_block(
 ) -> Option<Action> {
     let top = ui.cursor().top();
     if let Some(edit) = state.edit.as_mut().filter(|e| e.index == ctx.index) {
-        match edit_box(ui, edit, ctx) {
+        match edit_box(ui, edit, ctx, message) {
             Some(EditOutcome::Cancel) => state.edit = None,
             Some(EditOutcome::Send(text)) => {
                 state.edit = None;
@@ -368,11 +378,7 @@ fn message_block(
     match action_row(ui, message, ctx, top, turn.as_ref()) {
         Some(RowClick::Action(a)) => action = Some(a),
         Some(RowClick::Edit) => {
-            state.edit = Some(Edit {
-                index: ctx.index,
-                text: message.text(),
-                focus: true,
-            });
+            state.edit = Some(Edit::new(ctx.index, message));
         }
         Some(RowClick::Regenerate) => {
             state.jump = true;
@@ -498,7 +504,12 @@ enum EditOutcome {
 
 /// A user message open for editing: Enter or Send resends it, Escape or
 /// Cancel puts it back.
-fn edit_box(ui: &mut egui::Ui, edit: &mut Edit, ctx: &MessageCtx<'_>) -> Option<EditOutcome> {
+fn edit_box(
+    ui: &mut egui::Ui,
+    edit: &mut Edit,
+    ctx: &MessageCtx<'_>,
+    message: &Message,
+) -> Option<EditOutcome> {
     let id = Id::unique(("edit-message", ctx.chat_id, ctx.index));
     let focused = ui.memory(|m| m.has_focus(id));
     // `consume_key` ignores an extra Shift, so Shift+Enter is ruled out first.
@@ -510,7 +521,11 @@ fn edit_box(ui: &mut egui::Ui, edit: &mut Edit, ctx: &MessageCtx<'_>) -> Option<
     } else {
         (false, false)
     };
-    let can_send = !ctx.busy && !edit.text.trim().is_empty();
+    let has_files = message
+        .attachments
+        .iter()
+        .any(|a| !matches!(a.content, crate::attachment::AttachmentContent::Skill(_)));
+    let can_send = !ctx.busy && (!edit.text.trim().is_empty() || has_files);
     let mut outcome = None;
     egui::Frame::new()
         .fill(theme::user_bubble(ui.visuals()))
@@ -521,6 +536,7 @@ fn edit_box(ui: &mut egui::Ui, edit: &mut Edit, ctx: &MessageCtx<'_>) -> Option<
             let response = ui.add(
                 egui::TextEdit::multiline(&mut edit.text)
                     .id(id)
+                    .hint_text("Edit message")
                     .frame(egui::Frame::NONE)
                     .desired_rows(2)
                     .desired_width(f32::INFINITY),
@@ -1204,6 +1220,70 @@ mod tests {
     use egui_kittest::kittest::Queryable;
 
     use super::*;
+    use crate::attachment::Attachment;
+
+    #[test]
+    fn editing_a_skill_message_exposes_the_command_for_removal_or_replacement() {
+        let mut c = Conversation::default();
+        c.push_user_with(
+            "question".into(),
+            vec![Attachment {
+                name: "review".into(),
+                path: None,
+                content: crate::attachment::AttachmentContent::Skill("instructions".into()),
+            }],
+        );
+        assert_eq!(Edit::new(0, &c.messages()[0]).text, "/review question");
+    }
+
+    #[test]
+    fn inline_editor_sends_an_image_without_text_but_not_an_empty_message() {
+        for image in [true, false] {
+            let mut c = Conversation::default();
+            let files = if image {
+                vec![Attachment {
+                    name: "pasted.png".into(),
+                    path: None,
+                    content: crate::attachment::AttachmentContent::Image {
+                        mime: "image/png".into(),
+                        data: "aW1hZ2U=".into(),
+                    },
+                }]
+            } else {
+                Vec::new()
+            };
+            c.push_user_with("".into(), files);
+            let edit = Edit::new(0, &c.messages()[0]);
+            let mut harness = Harness::builder()
+                .with_size(vec2(500.0, 300.0))
+                .with_context_setup(theme::apply)
+                .build_ui_state(
+                    |ui, (c, edit, sent): &mut (Conversation, Edit, Vec<String>)| {
+                        let ctx = MessageCtx {
+                            chat_id: Some("chat"),
+                            index: 0,
+                            last: true,
+                            busy: false,
+                            query: None,
+                            matched: false,
+                            current: false,
+                            reconnecting: None,
+                        };
+                        if let Some(EditOutcome::Send(text)) =
+                            edit_box(ui, edit, &ctx, &c.messages()[0])
+                        {
+                            sent.push(text);
+                        }
+                    },
+                    (c, edit, Vec::new()),
+                );
+            harness.run_ok();
+            harness.get_by_label("Send").click();
+            harness.run_ok();
+            assert_eq!(harness.state().2.len(), usize::from(image));
+            assert!(harness.state().2.iter().all(String::is_empty));
+        }
+    }
 
     /// A reply that paused at the round limit offers Continue while it is the
     /// chat's last message.

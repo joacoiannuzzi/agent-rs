@@ -181,7 +181,7 @@ pub enum Part {
     Search(WebSearch),
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Message {
     pub role: Role,
     #[serde(default)]
@@ -370,7 +370,7 @@ pub struct Compaction {
     pub upto: usize,
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Conversation {
     messages: Vec<Message>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -506,15 +506,11 @@ impl Conversation {
     /// was still in progress marked as stopped.
     pub fn clone_up_to(&self, index: usize) -> Conversation {
         let end = index.saturating_add(1).min(self.messages.len());
-        // A round trip through JSON copies every saved field, whatever it holds.
-        let mut copy = serde_json::to_value(&self.messages[..end])
-            .and_then(serde_json::from_value)
-            .map(|messages| Conversation {
-                messages,
-                // The summary carries over when every message it replaces is copied.
-                compaction: self.compaction.clone().filter(|c| c.upto <= end),
-            })
-            .unwrap_or_default();
+        let mut copy = Conversation {
+            messages: self.messages[..end].to_vec(),
+            // The summary carries over when every message it replaces is copied.
+            compaction: self.compaction.clone().filter(|c| c.upto <= end),
+        };
         copy.restore();
         copy
     }
@@ -753,6 +749,76 @@ mod tests {
         assert_eq!(whole.messages()[5].status, Status::Stopped);
         assert_eq!(whole.messages()[5].text(), "partial");
         assert!(c.is_streaming());
+    }
+
+    #[test]
+    fn direct_clone_keeps_every_field_and_does_not_normalize_the_original() {
+        let mut c = exchange(&["one"]);
+        c.compact("summary".into(), 2);
+        c.push_user_with(
+            "".into(),
+            vec![Attachment {
+                name: "pasted.png".into(),
+                path: None,
+                content: crate::attachment::AttachmentContent::Image {
+                    mime: "image/png".into(),
+                    data: "aW1hZ2U=".into(),
+                },
+            }],
+        );
+        c.set_hook_context(2, "hook instructions".into());
+        c.start_reply();
+        let reply = c.streaming_reply().unwrap();
+        reply
+            .items
+            .push(json!({"type": "function_call", "call_id": "call_1"}));
+        reply.parts.push(tool("call_1", ToolState::Running, None));
+        reply.usage = Some(Usage::default());
+
+        let copy = c.clone();
+        assert_eq!(copy.messages(), c.messages());
+        assert_eq!(copy.compaction(), c.compaction());
+        assert!(copy.is_streaming());
+
+        let branch = c.clone_up_to(usize::MAX);
+        assert_eq!(&branch.messages()[..3], &c.messages()[..3]);
+        assert_eq!(branch.compaction(), c.compaction());
+        assert_eq!(branch.messages()[3].status, Status::Stopped);
+        assert_eq!(
+            branch.messages()[3].tools().next().unwrap().state,
+            ToolState::Cancelled
+        );
+        assert_eq!(branch.messages()[3].items.len(), 2);
+        assert_eq!(branch.messages()[3].usage, c.messages()[3].usage);
+        assert!(c.is_streaming());
+        assert_eq!(
+            c.messages()[3].tools().next().unwrap().state,
+            ToolState::Running
+        );
+        assert!(c.clone_up_to(0).compaction().is_none());
+        assert_eq!(c.clone_up_to(1).compaction(), c.compaction());
+    }
+
+    #[test]
+    fn branching_upgrades_legacy_text_without_a_lossy_serialization_roundtrip() {
+        let c: Conversation = serde_json::from_value(json!({
+            "messages": [
+                {"role": "User", "text": "legacy prompt", "status": "Done"},
+                {"role": "Assistant", "text": "legacy answer",
+                 "reasoning": "legacy reasoning", "status": "Streaming"}
+            ]
+        }))
+        .unwrap();
+        let branch = c.clone_up_to(1);
+        assert_eq!(branch.messages()[0].text(), "legacy prompt");
+        assert_eq!(branch.messages()[1].text(), "legacy answer");
+        assert_eq!(
+            branch.messages()[1].parts[0],
+            Part::Reasoning("legacy reasoning".into())
+        );
+        assert_eq!(branch.messages()[1].status, Status::Stopped);
+        assert!(c.messages()[0].parts.is_empty());
+        assert!(Conversation::default().clone_up_to(usize::MAX).is_empty());
     }
 
     #[test]

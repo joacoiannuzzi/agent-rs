@@ -10,7 +10,7 @@ use super::views::context_meter::{self, ContextMeter};
 use crate::backend::TaskId;
 use crate::chats::ChatId;
 use crate::codex::{CompactRequest, ModelInfo, Usage, transcript};
-use crate::conversation::Conversation;
+use crate::conversation::{Compaction, Conversation, Message};
 
 /// Sending compacts first once the last reply filled this share of the window.
 const AUTO_COMPACT_AT: f64 = 0.85;
@@ -23,10 +23,47 @@ const TRANSCRIPT_CHARS_PER_TOKEN: u64 = 2;
 struct CompactJob {
     id: TaskId,
     chat_id: ChatId,
-    /// Messages the summary will replace.
-    upto: usize,
+    /// Exact input prefix, checked again before accepting the result.
+    source: CompactSource,
     /// A turn waits for the summary; its round starts once it's in.
     resume: bool,
+}
+
+impl CompactJob {
+    /// A completed job releases its waiting turn even if its summary is stale.
+    /// A newer turn's prompt hooks must still finish before any request starts.
+    fn should_resume(&self, streaming: Option<&str>, chatting: bool, hooks_busy: bool) -> bool {
+        self.resume && streaming == Some(self.chat_id.as_str()) && !chatting && !hooks_busy
+    }
+}
+
+/// A content snapshot rather than a message count: edits, regenerated replies,
+/// hook context and tool results can all change without changing the length.
+/// Appending messages leaves this prefix valid.
+struct CompactSource {
+    messages: Vec<Message>,
+    compaction: Option<Compaction>,
+}
+
+impl CompactSource {
+    fn capture(conversation: &Conversation, upto: usize) -> Option<Self> {
+        Some(Self {
+            messages: conversation.messages().get(..upto)?.to_vec(),
+            compaction: conversation.compaction().cloned(),
+        })
+    }
+
+    fn apply(&self, conversation: &mut Conversation, summary: String) -> bool {
+        let upto = self.messages.len();
+        if upto <= conversation.summarized()
+            || conversation.messages().get(..upto) != Some(self.messages.as_slice())
+            || conversation.compaction() != self.compaction.as_ref()
+        {
+            return false;
+        }
+        conversation.compact(summary, upto);
+        true
+    }
 }
 
 /// Compaction state. One summary is written at a time.
@@ -102,6 +139,9 @@ impl AgentApp {
         let Some(chat) = self.chats.get(chat_id) else {
             return false;
         };
+        let Some(source) = CompactSource::capture(&chat.conversation, upto) else {
+            return false;
+        };
         let max_chars = model.context_window() * TRANSCRIPT_CHARS_PER_TOKEN;
         let request = CompactRequest {
             model: model.slug.clone(),
@@ -113,7 +153,7 @@ impl AgentApp {
         self.context.job = Some(CompactJob {
             id,
             chat_id: chat_id.to_owned(),
-            upto,
+            source,
             resume,
         });
         true
@@ -128,18 +168,20 @@ impl AgentApp {
         match result {
             Ok(summary) => {
                 if let Some(chat) = self.chats.get_mut(&job.chat_id)
-                    && job.upto > chat.conversation.summarized()
+                    && job.source.apply(&mut chat.conversation, summary)
                 {
-                    chat.conversation.compact(summary, job.upto);
                     self.persist(&job.chat_id);
                 }
             }
             Err(error) => self.context.error = Some(error),
         }
-        if job.resume
-            && self.streaming.as_deref() == Some(job.chat_id.as_str())
-            && !self.backend.is_chatting()
-        {
+        // A discarded stale result releases a waiting turn too: it continues
+        // with the current full context, never with the obsolete summary.
+        if job.should_resume(
+            self.streaming.as_deref(),
+            self.backend.is_chatting(),
+            self.hooks.prompt.is_some() || !self.hooks.post_running.is_empty(),
+        ) {
             self.request_round(&job.chat_id);
         }
     }
@@ -241,5 +283,95 @@ mod tests {
         assert_eq!(c.context_tokens(), Some(90_000));
         start_turn(&mut c);
         assert_eq!(auto_compact_upto(&c, 100_000), Some(4));
+    }
+
+    #[test]
+    fn summary_accepts_appends_but_not_an_edited_prefix_of_the_same_length() {
+        let mut c = Conversation::default();
+        reply(&mut c, 90_000);
+        let source = CompactSource::capture(&c, 2).unwrap();
+        start_turn(&mut c);
+        assert!(source.apply(&mut c, "valid".into()));
+        assert_eq!(c.summarized(), 2);
+        assert_eq!(c.messages().len(), 4);
+
+        let mut c = Conversation::default();
+        reply(&mut c, 90_000);
+        let source = CompactSource::capture(&c, 2).unwrap();
+        c.truncate(0);
+        c.push_user("edited question".into());
+        c.start_reply();
+        assert_eq!(source.messages.len(), c.messages().len());
+        assert!(!source.apply(&mut c, "old question".into()));
+        assert!(c.compaction().is_none());
+    }
+
+    #[test]
+    fn regenerated_reply_and_rewound_prefix_reject_the_old_summary() {
+        let mut c = Conversation::default();
+        reply(&mut c, 90_000);
+        let source = CompactSource::capture(&c, 2).unwrap();
+        c.truncate(1);
+        assert!(!source.apply(&mut c, "rewound".into()));
+        c.start_reply();
+        c.streaming_reply().unwrap().push_text("different answer");
+        c.finish_reply(Status::Done);
+        assert_eq!(c.messages().len(), 2);
+        assert!(!source.apply(&mut c, "previous answer".into()));
+        // Regrowing beyond the old count must not make it valid again.
+        start_turn(&mut c);
+        assert!(!source.apply(&mut c, "previous answer".into()));
+        assert!(c.compaction().is_none());
+    }
+
+    #[test]
+    fn summary_checks_content_not_only_message_text_and_count() {
+        let mut c = Conversation::default();
+        reply(&mut c, 90_000);
+        let source = CompactSource::capture(&c, 2).unwrap();
+        c.set_hook_context(0, "new instructions".into());
+        assert!(!source.apply(&mut c, "old instructions".into()));
+
+        let mut c = Conversation::default();
+        c.start_reply();
+        let source = CompactSource::capture(&c, 1).unwrap();
+        c.streaming_reply().unwrap().items.push(serde_json::json!({
+            "type": "function_call_output", "call_id": "c1", "output": "changed"
+        }));
+        assert!(!source.apply(&mut c, "old tools".into()));
+    }
+
+    #[test]
+    fn summary_checks_the_summary_it_was_based_on() {
+        let mut c = Conversation::default();
+        reply(&mut c, 90_000);
+        c.compact("first summary".into(), 2);
+        reply(&mut c, 90_000);
+        let source = CompactSource::capture(&c, 4).unwrap();
+        c.compact("replacement summary".into(), 2);
+        assert!(!source.apply(&mut c, "based on first summary".into()));
+        assert_eq!(c.compaction().unwrap().summary, "replacement summary");
+        assert!(CompactSource::capture(&c, 5).is_none());
+    }
+
+    #[test]
+    fn discarded_summary_releases_waiter_without_bypassing_new_hooks() {
+        let mut c = Conversation::default();
+        reply(&mut c, 90_000);
+        let job = CompactJob {
+            id: 1,
+            chat_id: "chat".into(),
+            source: CompactSource::capture(&c, 2).unwrap(),
+            resume: true,
+        };
+        c.truncate(0);
+        start_turn(&mut c);
+        assert!(!job.source.apply(&mut c, "obsolete".into()));
+        assert!(job.should_resume(Some("chat"), false, false));
+        assert!(!job.should_resume(Some("chat"), false, true));
+        assert!(!job.should_resume(Some("chat"), true, false));
+        assert!(!job.should_resume(Some("other"), false, false));
+        assert!(!job.should_resume(None, false, false));
+        assert!(c.compaction().is_none());
     }
 }
