@@ -10,8 +10,10 @@ use serde_json::Value;
 
 use super::AgentApp;
 use crate::attachment::Attachment;
+use crate::backend::ToolEvent;
 use crate::skills::{self, Catalog, Skill, prompt, tool};
 use crate::tools::files::FileOutput;
+use crate::turn::Operation;
 
 /// Skills found for the open chat's folder, and the work in progress on them.
 pub struct SkillsState {
@@ -29,8 +31,14 @@ pub struct SkillsState {
 
 /// Work finished on a background thread.
 enum Event {
-    Scanned { generation: u64, catalog: Catalog },
-    Loaded { call_id: String, output: FileOutput },
+    Scanned {
+        generation: u64,
+        catalog: Catalog,
+    },
+    Loaded {
+        operation: Operation,
+        output: FileOutput,
+    },
 }
 
 impl SkillsState {
@@ -71,6 +79,27 @@ impl SkillsState {
             .filter(|s| !disabled.contains(&s.name))
             .collect()
     }
+
+    /// The captured owner follows the load even if its turn ends meanwhile.
+    fn load(
+        &self,
+        operation: Operation,
+        read: impl FnOnce() -> Result<String, String> + Send + 'static,
+    ) {
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        std::thread::spawn(move || {
+            let output = match read() {
+                Ok(text) => FileOutput {
+                    ok: true,
+                    text,
+                    image: None,
+                },
+                Err(text) => FileOutput::error(text),
+            };
+            let _ = tx.send(Event::Loaded { operation, output });
+            ctx.request_repaint();
+        });
+    }
 }
 
 impl AgentApp {
@@ -88,7 +117,9 @@ impl AgentApp {
                         self.skills.scanning = false;
                     }
                 }
-                Event::Loaded { call_id, output } => self.on_file_tool_finished(&call_id, output),
+                Event::Loaded { operation, output } => {
+                    self.on_tool_event(operation, ToolEvent::FileFinished(output));
+                }
             }
         }
         let dir = self.current_workdir();
@@ -154,7 +185,7 @@ impl AgentApp {
 
     /// Runs a `load_skill` call: reads the skill on a background thread and
     /// reports back like the file tools do.
-    pub(super) fn run_load_skill(&mut self, call_id: &str, arguments: &str) {
+    pub(super) fn run_load_skill(&mut self, operation: Operation, arguments: &str) {
         let skill = tool::parse(arguments).and_then(|name| {
             let enabled = self.enabled_skills();
             enabled
@@ -169,25 +200,45 @@ impl AgentApp {
         let skill = match skill {
             Ok(skill) => skill,
             Err(text) => {
-                return self.on_file_tool_finished(call_id, FileOutput::error(text));
+                return self
+                    .on_tool_event(operation, ToolEvent::FileFinished(FileOutput::error(text)));
             }
         };
-        let (call_id, tx, ctx) = (
-            call_id.to_owned(),
-            self.skills.tx.clone(),
-            self.skills.ctx.clone(),
-        );
-        std::thread::spawn(move || {
-            let output = match tool::load(&skill) {
-                Ok(text) => FileOutput {
-                    ok: true,
-                    text,
-                    image: None,
-                },
-                Err(text) => FileOutput::error(text),
+        self.skills.load(operation, move || tool::load(&skill));
+    }
+}
+
+#[cfg(test)]
+mod load_tests {
+    use super::*;
+    use crate::turn::TurnController;
+    use std::time::Duration;
+
+    #[test]
+    fn slow_skill_load_keeps_its_owner_after_stop_and_call_id_reuse() {
+        for next_chat in ["A", "B"] {
+            let skills = SkillsState::new(Default::default());
+            let mut turn = TurnController::default();
+            turn.begin("A".into());
+            let original = turn.operation("reused-call").unwrap();
+            let (release, wait) = channel();
+            skills.load(original.clone(), move || {
+                wait.recv_timeout(Duration::from_secs(5)).unwrap();
+                Ok("saved skill instructions".into())
+            });
+            turn.finish();
+            turn.begin(next_chat.into()); // No model round yet: waiting for compaction.
+            let current = turn.operation("reused-call").unwrap();
+            release.send(()).unwrap();
+            let event = skills.rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            let Event::Loaded { operation, output } = event else {
+                panic!("expected a skill load");
             };
-            let _ = tx.send(Event::Loaded { call_id, output });
-            ctx.request_repaint();
-        });
+            assert_eq!(operation, original);
+            assert!(!turn.owns(&operation.turn));
+            assert!(turn.owns(&current.turn));
+            assert!(output.ok);
+            assert_eq!(output.text, "saved skill instructions");
+        }
     }
 }

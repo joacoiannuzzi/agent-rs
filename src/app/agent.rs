@@ -382,7 +382,7 @@ impl AgentApp {
                 self.backend.run_patch(operation, run.command, dir);
             }
             ToolKind::Read if run.name == skills::tool::NAME => {
-                self.run_load_skill(call_id, &run.arguments)
+                self.run_load_skill(operation, &run.arguments)
             }
             ToolKind::Read => match FileCall::parse(&run.name, &run.arguments) {
                 Ok(call) => self.backend.run_file_tool(operation, call, workdir),
@@ -479,9 +479,10 @@ impl AgentApp {
                 finished = Some(run.clone());
             }
         });
-        if let Some(run) = finished {
-            self.start_post_tool_hooks(&run);
-        }
+        let Some(run) = finished else {
+            return; // A duplicate or stale completion cannot advance another turn.
+        };
+        self.start_post_tool_hooks(&run);
         self.advance_turn();
     }
 

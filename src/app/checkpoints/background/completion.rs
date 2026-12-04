@@ -16,7 +16,7 @@ impl AgentApp {
             || self.checkpoints.applying.is_some()
     }
 
-    pub(in crate::app) fn poll_checkpoints(&mut self) {
+    pub(in crate::app) fn poll_checkpoints(&mut self, closing: bool) {
         for event in self.checkpoints.worker.poll() {
             match event {
                 Event::History { id, history, error } => {
@@ -70,7 +70,9 @@ impl AgentApp {
                                 .get(&id)
                                 .is_some_and(|chat| chat.conversation == snapshot)
                         {
-                            self.rewind_chat(&id, message);
+                            if let Err(error) = self.rewind_chat(&id, message, closing) {
+                                errors.push(error);
+                            }
                         } else {
                             errors.push("Files were reverted, but the conversation changed; it was not rewound.".into());
                         }

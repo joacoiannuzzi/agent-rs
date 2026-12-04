@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 mod background;
+mod rewind;
 
 use eframe::egui;
 
@@ -474,24 +475,19 @@ impl AgentApp {
 
     /// Drops user message `index` and everything after it, putting its text
     /// back in the message box.
-    fn rewind_chat(&mut self, chat_id: &str, index: usize) {
+    fn rewind_chat(&mut self, chat_id: &str, index: usize, closing: bool) -> Result<(), String> {
         let Some(chat) = self.chats.get_mut(chat_id) else {
-            return;
+            return Err("Files were reverted, but the chat is no longer available.".into());
         };
-        let Some(message) = chat.conversation.messages().get(index) else {
-            return;
-        };
-        if message.role != Role::User || message.notice {
-            return;
-        }
-        let text = crate::skills::prompt::command_text(&message.text(), &message.attachments);
-        chat.conversation.truncate(index);
+        rewind::restore_prompt(
+            &mut chat.conversation,
+            &mut self.composer,
+            index,
+            !closing && self.current.as_deref() == Some(chat_id),
+        )?;
         self.persist(chat_id);
-        if self.current.as_deref() == Some(chat_id) {
-            self.hint.clear();
-            self.composer.text = text;
-            self.composer.focus = true;
-        }
+        self.hint.clear();
+        Ok(())
     }
 }
 

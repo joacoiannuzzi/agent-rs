@@ -217,6 +217,7 @@ src/
     composer_state.rs  prompt history, attachments, Esc to stop
     transcript.rs    edit, regenerate and branch
     checkpoints.rs   recording patches, reverting and rewinding turns, opening diffs
+    checkpoints/rewind.rs  restores prompts and attachments without overwriting newer drafts
     checkpoints/background.rs  queues checkpoint jobs with request identities
     checkpoints/background/disk.rs  worker-owned history, blobs, diffs and safe reverts
     checkpoints/background/completion.rs  applies matching results and guards rewinds
@@ -232,7 +233,8 @@ src/
                      headers and patch diffs; find, buttons, time, changes),
                      diff (review and
                      revert dialogs),
-                     composer (+ skill_picker: the / and @ menus,
+                     composer (with submission tests in composer/tests.rs;
+                     skill_picker: the / and @ menus,
                      file_picker: the @ menu's files), attachments,
                      context meter and panel, settings (+ skills_settings,
                      mcp_settings, mcp_dialog, settings/hooks),
@@ -317,7 +319,10 @@ A message whose turn changed files gets two more buttons on hover:
   files, and warns about any that changed since the agent wrote them, by you or a command,
   since reverting overwrites those edits. **Also rewind the chat** reverts every file
   changed from that message on, removes the message and everything after it, and puts the
-  message back in the message box. Reverted turns are marked in the transcript.
+  message and its attachments back in the message box. Reverted turns are marked in the
+  transcript. If you switch chats, type another draft or close the app while files are
+  being reverted, the conversation is kept rather than losing the recovered prompt or
+  overwriting your draft; the files are still reverted.
 
 A sub-agent's patches count toward the turn whose `spawn_agent` call started it, even when it
 runs in the background and finishes later: they show in that turn's review and revert with
@@ -745,6 +750,8 @@ waiting for it continues without using a stale summary.
 Enter sends, Shift+Enter starts a new line. Up and Down walk through the prompts sent in
 the open chat (Up from the first line, Down from the last; going past the newest brings
 back what you were typing). Esc stops a streaming reply, like the Stop button.
+Sending is temporarily disabled during a pending chat deletion or file restoration.
+A send rejected by that guard keeps its text and attachments in the composer.
 
 Attach files with the **+** button, by dropping them on the window, or by pasting an image.
 PNG, JPEG, GIF and WebP images (up to 20 MB) go to the model as images; other files are

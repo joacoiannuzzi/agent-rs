@@ -281,6 +281,7 @@ impl AgentApp {
 
     fn apply(&mut self, action: Action) {
         if !self.persistence_allows(&action) {
+            self.restore_blocked_input(action);
             return;
         }
         match action {
@@ -585,7 +586,7 @@ impl AgentApp {
                 let props = views::composer::ComposerProps {
                     busy: self.is_current_streaming() && !answering,
                     answering,
-                    ready: self.current_model().is_some(),
+                    ready: self.current_model().is_some() && !self.persistence_busy(),
                     models: &self.models,
                     settings: &self.settings,
                     permission_mode: self.permission_mode,
@@ -621,6 +622,7 @@ impl AgentApp {
                     ui,
                     current,
                     conversation,
+                    self.persistence_busy(),
                     &mut self.md_cache,
                     &mut self.transcript,
                 ));
@@ -653,7 +655,7 @@ impl eframe::App for AgentApp {
         self.poll_skills();
         self.poll_project_docs();
         self.poll_persistence();
-        self.poll_checkpoints();
+        self.poll_checkpoints(false);
         self.notify_changes(ui.ctx(), attention);
         let preference = theme_preference(self.settings.theme);
         if ui.ctx().options(|o| o.theme_preference) != preference {

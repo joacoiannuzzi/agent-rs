@@ -1,3 +1,8 @@
+//! Draws the composer without consuming drafts while sending is unavailable.
+
+#[cfg(test)]
+mod tests;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -19,7 +24,7 @@ pub struct ComposerProps<'a> {
     pub busy: bool,
     /// The reply waits on a question; sending answers it.
     pub answering: bool,
-    /// Sending is possible (a model is selected).
+    /// Sending is possible: a model is selected and no storage operation blocks it.
     pub ready: bool,
     pub models: &'a ModelsState,
     pub settings: &'a Settings,

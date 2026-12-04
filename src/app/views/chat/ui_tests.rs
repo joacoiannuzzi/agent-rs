@@ -13,6 +13,7 @@ struct Fixture {
     transcript: TranscriptState,
     cache: CommonMarkCache,
     actions: Vec<Action>,
+    storage_busy: bool,
 }
 
 impl Fixture {
@@ -26,6 +27,7 @@ impl Fixture {
                         ui,
                         Some("chat"),
                         &fixture.conversation,
+                        fixture.storage_busy,
                         &mut fixture.cache,
                         &mut fixture.transcript,
                     ));
@@ -105,6 +107,35 @@ fn inline_edit_sends_or_cancels_without_changing_the_original_message() {
             harness.get_by_label("Original message");
         }
     }
+}
+
+#[test]
+fn pending_storage_keeps_an_inline_draft_and_blocks_submission() {
+    let mut fixture = Fixture::default();
+    fixture.conversation.push_user("Original message".into());
+    let mut harness = fixture.harness();
+    harness.state_mut().storage_busy = true;
+    harness
+        .state_mut()
+        .transcript
+        .restore_edit(0, "unsent edit".into());
+    harness.run_ok();
+    harness.get_by_label("Send").click();
+    harness.key_press(Key::Enter);
+    harness.run_ok();
+    assert!(harness.state().actions.is_empty());
+    assert_eq!(
+        harness.state().transcript.edit.as_ref().unwrap().text,
+        "unsent edit"
+    );
+    harness.state_mut().storage_busy = false;
+    harness.run_ok();
+    harness.get_by_label("Send").click();
+    harness.run_ok();
+    assert!(matches!(
+        harness.state().actions.as_slice(),
+        [Action::EditMessage { index: 0, text }] if text == "unsent edit"
+    ));
 }
 
 #[test]

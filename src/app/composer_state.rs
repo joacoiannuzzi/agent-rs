@@ -139,6 +139,23 @@ fn thumbnail(bytes: &[u8]) -> Option<egui::ColorImage> {
 }
 
 impl Composer {
+    /// Returns a rejected send without rereading files or replacing a newer draft.
+    pub fn restore_submission(&mut self, text: String, files: Vec<Attachment>) {
+        if self.text.is_empty() {
+            self.text = text;
+        } else if !text.is_empty() {
+            self.text = format!("{text}\n\n{}", self.text);
+        }
+        let mut restored: Vec<_> = files
+            .into_iter()
+            .map(|file| PendingAttachment::new(file.name.clone(), Ok(file)))
+            .collect();
+        restored.append(&mut self.attachments);
+        self.attachments = restored;
+        self.history.reset();
+        self.focus = true;
+    }
+
     /// Attaches a file from disk; a file that can't be attached shows as an error chip.
     pub fn attach_path(&mut self, path: &Path) {
         let path_text = path.display().to_string();
@@ -337,6 +354,39 @@ mod tests {
         assert_eq!(cursor_edges(text, 15, None), (false, true));
         // Right after a newline is the next line.
         assert_eq!(cursor_edges("a\n", 2, None), (false, true));
+    }
+
+    #[test]
+    fn rejected_submission_restores_saved_attachments_and_preserves_a_newer_draft() {
+        let mut composer = Composer {
+            text: "send this".into(),
+            ..Default::default()
+        };
+        composer.attach_pasted_image(&egui::ColorImage::filled([2, 2], egui::Color32::RED));
+        let text = std::mem::take(&mut composer.text);
+        let files = composer.take_attachments();
+        let expected = files[0].clone();
+        composer.text = "newer draft".into();
+        composer.restore_submission(text, files);
+        assert_eq!(composer.text, "send this\n\nnewer draft");
+        assert_eq!(composer.attachments[0].attachment(), Some(&expected));
+        assert!(matches!(
+            &composer.attachments[0],
+            PendingAttachment::Ready {
+                thumbnail: Thumbnail::Pixels(_),
+                ..
+            }
+        ));
+        assert!(composer.focus);
+
+        let mut composer = Composer::default();
+        composer.restore_submission("text only".into(), Vec::new());
+        assert_eq!(composer.text, "text only");
+        assert!(composer.attachments.is_empty());
+        composer.text.clear();
+        composer.restore_submission(String::new(), vec![expected.clone()]);
+        assert!(composer.text.is_empty());
+        assert_eq!(composer.take_attachments(), vec![expected]);
     }
 
     #[test]

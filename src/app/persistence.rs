@@ -29,12 +29,15 @@ impl AgentApp {
     }
 
     /// Navigation stays usable while files are restored, but no new tool work starts.
-    pub(super) fn persistence_allows(&mut self, action: &Action) -> bool {
-        let busy = self.checkpoints.is_applying()
+    pub(super) fn persistence_busy(&self) -> bool {
+        self.checkpoints.is_applying()
             || self
                 .current
                 .as_deref()
-                .is_some_and(|id| self.chats.is_deleting(id));
+                .is_some_and(|id| self.chats.is_deleting(id))
+    }
+
+    pub(super) fn persistence_allows(&mut self, action: &Action) -> bool {
         let mutates = matches!(
             action,
             Action::Send(_)
@@ -49,11 +52,23 @@ impl AgentApp {
                 | Action::CompactConversation
                 | Action::SendTaskInput(..)
         );
-        if busy && mutates {
+        if self.persistence_busy() && mutates {
             self.notice = Some("Wait for the pending file operation to finish.".into());
             return false;
         }
         true
+    }
+
+    /// A send may already have consumed the composer earlier in this frame.
+    pub(super) fn restore_blocked_input(&mut self, action: Action) {
+        match action {
+            Action::Send(text) => self.composer.restore_submission(text, Vec::new()),
+            Action::SendWithAttachments(text, files) => {
+                self.composer.restore_submission(text, files);
+            }
+            Action::EditMessage { index, text } => self.transcript.restore_edit(index, text),
+            _ => {}
+        }
     }
 
     pub(super) fn poll_persistence(&mut self) {
@@ -97,7 +112,7 @@ impl AgentApp {
         if let Err(error) = self.checkpoints.flush() {
             crate::logging::error!("{error}");
         }
-        self.poll_checkpoints();
+        self.poll_checkpoints(true);
         // A completed revert may have queued the rewound chat snapshot.
         if let Err(error) = self.chats.flush() {
             crate::logging::error!("{error}");

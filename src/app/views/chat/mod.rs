@@ -90,6 +90,15 @@ pub struct Reconnecting {
 }
 
 impl TranscriptState {
+    /// Restores an inline draft rejected after the view already emitted its action.
+    pub fn restore_edit(&mut self, index: usize, text: String) {
+        self.edit = Some(Edit {
+            index,
+            text,
+            focus: true,
+        });
+    }
+
     /// Scrolls the message at `index` into view.
     pub fn reveal(&mut self, index: usize) {
         self.reveal = Some(index);
@@ -132,6 +141,7 @@ pub fn show(
     ui: &mut egui::Ui,
     chat_id: Option<&str>,
     conversation: &Conversation,
+    storage_busy: bool,
     cache: &mut CommonMarkCache,
     state: &mut TranscriptState,
 ) -> Option<Action> {
@@ -144,7 +154,7 @@ pub fn show(
     find::bar(ui, &mut state.find, matches.len(), find_anchor(area));
     let current = state.find.current_message(&matches);
     let query = state.find.active_query().map(str::to_owned);
-    let busy = conversation.is_streaming();
+    let busy = conversation.is_streaming() || storage_busy;
     // A copy: messages borrow the state mutably.
     let reconnecting = state.reconnecting.clone();
     let top_space = if state.find.open {
