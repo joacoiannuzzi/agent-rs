@@ -713,3 +713,10 @@ are saved with the chat, images included.
 This uses Codex's OAuth client and the ChatGPT Codex backend, which are not a public API.
 They can change without notice, and using them from a third-party app may not be allowed
 by OpenAI's terms. Use at your own risk.
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
+[MIT license](LICENSE-MIT) at your option. Unless you say otherwise, any contribution you
+submit for inclusion in this project is dual licensed the same way, without any
+additional terms or conditions.
