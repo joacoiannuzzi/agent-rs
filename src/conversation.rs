@@ -472,7 +472,8 @@ impl Conversation {
     }
 
     /// Reopens the last reply if it paused at the round limit, so the turn
-    /// can go on. Returns whether it did.
+    /// can go on. A summary covering that reply is invalidated, so new items
+    /// added to the reopened message reach the model. Returns whether it did.
     pub fn resume_reply(&mut self) -> bool {
         match self.messages.last_mut() {
             Some(reply)
@@ -480,6 +481,13 @@ impl Conversation {
                     && matches!(reply.status, Status::RoundLimit(_)) =>
             {
                 reply.status = Status::Streaming;
+                if self
+                    .compaction
+                    .as_ref()
+                    .is_some_and(|c| c.upto >= self.messages.len())
+                {
+                    self.compaction = None;
+                }
                 true
             }
             _ => false,
@@ -636,6 +644,62 @@ mod tests {
         assert!(c.is_streaming());
         c.finish_reply(Status::Done);
         assert!(!c.resume_reply());
+    }
+
+    #[test]
+    fn resumed_tool_calls_reach_the_api_with_only_unaffected_summaries_kept() {
+        for upto in [2, 3, 4] {
+            let mut c = exchange(&["old"]);
+            c.push_user("continue".into());
+            c.start_reply();
+            c.streaming_reply().unwrap().push_text("before pause");
+            c.finish_reply(Status::RoundLimit(50));
+            c.compact("saved summary".into(), upto);
+            let summary = c.compaction().cloned();
+
+            assert!(c.resume_reply());
+            assert_eq!(c.compaction(), summary.as_ref().filter(|s| s.upto < 4));
+            let reply = c.streaming_reply().unwrap();
+            let call = json!({
+                "type": "function_call", "call_id": "resumed",
+                "name": "exec_command", "arguments": "{}"
+            });
+            reply.items.push(call.clone());
+            reply
+                .parts
+                .push(tool("resumed", ToolState::Finished, Some("new result")));
+            assert_eq!(reply.answer_tools(), 1);
+            let input = crate::codex::conversation_input(&c);
+            assert_eq!(
+                &input[input.len() - 2..],
+                &[
+                    call,
+                    json!({
+                        "type": "function_call_output",
+                        "call_id": "resumed", "output": "new result"
+                    })
+                ]
+            );
+            if upto < 4 {
+                assert!(input[0].to_string().contains("saved summary"));
+                assert!(
+                    !input
+                        .iter()
+                        .any(|item| item == &crate::codex::message_item("user", "old"))
+                );
+            } else {
+                assert_eq!(input[0], crate::codex::message_item("user", "old"));
+            }
+        }
+    }
+
+    #[test]
+    fn unsuccessful_resume_keeps_the_summary() {
+        let mut c = exchange(&["done"]);
+        c.compact("still valid".into(), 2);
+        let summary = c.compaction().cloned();
+        assert!(!c.resume_reply());
+        assert_eq!(c.compaction(), summary.as_ref());
     }
 
     #[test]

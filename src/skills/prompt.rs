@@ -86,16 +86,71 @@ pub fn inline(name: &str, loaded: &str) -> String {
     )
 }
 
-/// A sent message's text with its skills put back as `/name` commands, to send it again.
+/// Expands saved skill commands without consulting the catalog. Only a new
+/// command calls `load`; removed commands discard their snapshots. Multiple
+/// saved skills (including imported messages) keep their original payloads.
+pub fn expand_command(
+    text: String,
+    mut attachments: Vec<Attachment>,
+    mut load: impl FnMut(&str) -> Result<Option<Attachment>, String>,
+) -> (String, Vec<Attachment>, Option<String>) {
+    let mut rest = text.as_str();
+    let mut selected = Vec::new();
+    let mut notice = None;
+    while let Some((name, tail)) = split_command(rest) {
+        // A repeated name belongs to the saved prompt, not another invocation.
+        // For example `/review /review question` stores `/review question`.
+        if selected.contains(&name) {
+            break;
+        }
+        let saved = attachments
+            .iter()
+            .any(|a| a.name == name && matches!(a.content, AttachmentContent::Skill(_)));
+        if !saved {
+            // After restored commands, the rest is the original prompt, not
+            // another request to load a skill that happens to be installed now.
+            if !selected.is_empty() {
+                break;
+            }
+            match load(name) {
+                Ok(Some(attachment)) => attachments.insert(0, attachment),
+                Ok(None) => break,
+                Err(error) => {
+                    notice = Some(format!("Skill {name}: {error}"));
+                    break;
+                }
+            }
+        }
+        selected.push(name);
+        rest = tail;
+        // Ordinary sends expand one new command, as before. Further saved
+        // commands can be consumed without loading files or changing payloads.
+        if !saved {
+            break;
+        }
+    }
+    attachments.retain(|a| {
+        !matches!(a.content, AttachmentContent::Skill(_)) || selected.contains(&a.name.as_str())
+    });
+    (rest.to_owned(), attachments, notice)
+}
+
+/// Prepends each saved skill name once, without interpreting the original
+/// message text: a leading slash in that text must survive regeneration.
 pub fn command_text(text: &str, attachments: &[Attachment]) -> String {
-    let mut command: Vec<String> = attachments
+    let mut names = Vec::new();
+    for attachment in attachments
         .iter()
         .filter(|a| matches!(a.content, AttachmentContent::Skill(_)))
-        .map(|a| format!("/{}", a.name))
-        .collect();
-    if command.is_empty() {
+    {
+        if !names.contains(&attachment.name.as_str()) {
+            names.push(attachment.name.as_str());
+        }
+    }
+    if names.is_empty() {
         return text.to_owned();
     }
+    let mut command: Vec<String> = names.iter().map(|name| format!("/{name}")).collect();
     if !text.is_empty() {
         command.push(text.to_owned());
     }
@@ -178,6 +233,111 @@ mod tests {
         );
         assert_eq!(command_text("", std::slice::from_ref(&attached)), "/pdf");
         assert_eq!(command_text("plain", &[]), "plain");
+    }
+
+    #[test]
+    fn saved_skills_do_not_depend_on_an_empty_disabled_deleted_or_replaced_catalog() {
+        let original = skill("review", "original");
+        let saved = attachment(&original, "original instructions".into());
+        let replacement = skill("review", "replacement, whose file is no longer present");
+        for catalog in [vec![], vec![&replacement]] {
+            for disabled in [false, true] {
+                let enabled: Vec<_> = catalog.iter().copied().filter(|_| !disabled).collect();
+                let (text, attachments, notice) = expand_command(
+                    "/review changed question".into(),
+                    vec![saved.clone()],
+                    |name| {
+                        assert_ne!(name, "review", "a snapshot must bypass catalog lookup");
+                        enabled
+                            .iter()
+                            .find(|s| s.name == name)
+                            .map(|s| tool::load(s).map(|loaded| attachment(s, loaded)))
+                            .transpose()
+                    },
+                );
+                assert_eq!(text, "changed question");
+                assert_eq!(attachments, vec![saved.clone()]);
+                assert!(notice.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn edits_remove_or_replace_snapshots_and_unknown_commands_stay_text() {
+        let saved = attachment(&skill("old", ""), "saved".into());
+        let replacement = attachment(&skill("new", ""), "new instructions".into());
+        for (text, expected_text, expected) in [
+            ("without skill", "without skill", vec![]),
+            ("", "", vec![]),
+            ("/unknown question", "/unknown question", vec![]),
+            ("/new question", "question", vec![replacement.clone()]),
+        ] {
+            let (text, attachments, notice) =
+                expand_command(text.into(), vec![saved.clone()], |name| {
+                    Ok((name == "new").then(|| replacement.clone()))
+                });
+            assert_eq!(text, expected_text);
+            assert_eq!(attachments, expected);
+            assert!(notice.is_none());
+        }
+        let (text, attachments, notice) =
+            expand_command("/new question".into(), vec![saved], |_| {
+                Err("deleted".into())
+            });
+        assert_eq!(text, "/new question");
+        assert!(attachments.is_empty());
+        assert_eq!(notice.as_deref(), Some("Skill new: deleted"));
+    }
+
+    #[test]
+    fn restoring_multiple_skills_preserves_original_text_without_duplicate_attachments() {
+        let files = vec![
+            attachment(&skill("one", ""), "first snapshot".into()),
+            attachment(&skill("two", ""), "second snapshot".into()),
+            Attachment {
+                name: "note.txt".into(),
+                path: None,
+                content: AttachmentContent::Text("saved file".into()),
+            },
+        ];
+        for original in [
+            "question",
+            "/one question",
+            "/one /two question",
+            "/two /one question",
+        ] {
+            let command = command_text(original, &files);
+            assert_eq!(command, format!("/one /two {original}"));
+            let (text, attachments, notice) =
+                expand_command(command.clone(), files.clone(), |_| {
+                    panic!("all skills already attached")
+                });
+            assert_eq!(text, original);
+            assert_eq!(command_text(&text, &attachments), command);
+            assert_eq!(attachments, files);
+            assert!(notice.is_none());
+        }
+        let (text, attachments, notice) =
+            expand_command("/one /one /two".into(), files.clone(), |_| {
+                panic!("repeated commands must not reload skills")
+            });
+        assert_eq!(text, "/one /two");
+        assert_eq!(attachments, vec![files[0].clone(), files[2].clone()]);
+        assert!(notice.is_none());
+    }
+
+    #[test]
+    fn restoring_a_skill_does_not_expand_slashes_in_the_original_prompt() {
+        let saved = attachment(&skill("one", ""), "saved instructions".into());
+        let files = vec![saved];
+        let command = command_text("/new question", &files);
+        assert_eq!(command, "/one /new question");
+        let (text, attachments, notice) = expand_command(command, files.clone(), |_| {
+            panic!("the saved prompt's slash text must not load another skill")
+        });
+        assert_eq!(text, "/new question");
+        assert_eq!(attachments, files);
+        assert!(notice.is_none());
     }
 
     #[test]

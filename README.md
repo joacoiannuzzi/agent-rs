@@ -680,6 +680,10 @@ Editing or regenerating a message keeps its manually attached files and images,
 including messages with no text. Branching copies the conversation and its working
 folder, but does not copy its approval shortcuts. Branches copy messages directly in
 memory; reading older saved formats is a separate operation.
+Regenerating also reuses saved skill instructions, even if that skill was deleted,
+disabled or changed. An edit that keeps `/name` keeps its saved instructions; removing
+or replacing the command removes or replaces that skill. Slash-prefixed text in the
+original prompt is preserved rather than interpreted as another new skill invocation.
 
 After a reply finishes, the model (again at its lightest effort) guesses your likely next
 message and shows it dimmed in the empty message box. Tab (or → in the empty box) puts it in
@@ -744,6 +748,9 @@ with the chat.
 A pending summary is applied only if the messages it summarized still match. Editing,
 regenerating or rewinding that part of the chat invalidates the old result; a turn
 waiting for it continues without using a stale summary.
+Continuing a paused reply invalidates a summary that already covered that reply, so
+its new tool calls and results remain visible to the model. Earlier unaffected
+summaries are kept.
 
 ## Composer
 
@@ -751,7 +758,7 @@ Enter sends, Shift+Enter starts a new line. Up and Down walk through the prompts
 the open chat (Up from the first line, Down from the last; going past the newest brings
 back what you were typing). Esc stops a streaming reply, like the Stop button.
 Sending is temporarily disabled during a pending chat deletion or file restoration.
-A send rejected by that guard keeps its text and attachments in the composer.
+A send or inline edit rejected by that guard keeps its draft and attachments.
 
 Attach files with the **+** button, by dropping them on the window, or by pasting an image.
 PNG, JPEG, GIF and WebP images (up to 20 MB) go to the model as images; other files are

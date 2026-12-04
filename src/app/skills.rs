@@ -156,31 +156,25 @@ impl AgentApp {
         (!self.enabled_skills().is_empty()).then(tool::spec)
     }
 
-    /// For a message starting with `/name` where `name` is a skill that is on:
-    /// the rest of the message, with the skill attached. Anything else is
-    /// returned as it is.
+    /// Reuses snapshots for saved `/name` commands even if their skills are
+    /// disabled or deleted. New commands load an enabled skill from disk.
     pub(super) fn expand_skill_command(
         &mut self,
         text: String,
-        mut attachments: Vec<Attachment>,
+        attachments: Vec<Attachment>,
     ) -> (String, Vec<Attachment>) {
-        let Some((name, rest)) = prompt::split_command(&text) else {
-            return (text, attachments);
-        };
-        let Some(skill) = self.enabled_skills().into_iter().find(|s| s.name == name) else {
-            return (text, attachments);
-        };
-        // One small file and a folder listing, read as the message is sent.
-        match tool::load(skill) {
-            Ok(loaded) => {
-                attachments.insert(0, prompt::attachment(skill, loaded));
-                (rest.to_owned(), attachments)
-            }
-            Err(e) => {
-                self.notice = Some(format!("Skill {name}: {e}"));
-                (text, attachments)
-            }
+        let (text, attachments, notice) = prompt::expand_command(text, attachments, |name| {
+            self.enabled_skills()
+                .into_iter()
+                .find(|s| s.name == name)
+                // One small file and a folder listing, read only for a new command.
+                .map(|skill| tool::load(skill).map(|loaded| prompt::attachment(skill, loaded)))
+                .transpose()
+        });
+        if notice.is_some() {
+            self.notice = notice;
         }
+        (text, attachments)
     }
 
     /// Runs a `load_skill` call: reads the skill on a background thread and

@@ -2,7 +2,7 @@
 
 use super::AgentApp;
 use super::hooks::Resend;
-use crate::attachment::{Attachment, AttachmentContent};
+use crate::attachment::Attachment;
 use crate::chats::Chats;
 use crate::conversation::{Message, Role};
 use crate::hooks::Event;
@@ -35,7 +35,7 @@ impl AgentApp {
         if messages[prompt].notice {
             return self.reanswer_notice(index);
         }
-        // A skill attached with `/name` is attached again.
+        // Commands select the saved snapshots, not today's skill catalog.
         let text = crate::skills::prompt::command_text(
             &messages[prompt].text(),
             &messages[prompt].attachments,
@@ -106,7 +106,7 @@ impl AgentApp {
         let messages = conversation.messages();
         let Some(attachments) = messages
             .get(index)
-            .and_then(|m| resend_attachments(m, &text))
+            .and_then(|m| resend_attachments(m, &text, edited))
         else {
             return;
         };
@@ -125,18 +125,20 @@ impl AgentApp {
 }
 
 /// Keeps saved file payloads, including pasted images and files no longer on
-/// disk. Skills come from the edited `/command`; mentions already attached are
-/// deduplicated by the normal send path, so they do not get attached twice.
-fn resend_attachments(message: &Message, text: &str) -> Option<Vec<Attachment>> {
+/// disk. Regeneration keeps every skill snapshot; edits keep the snapshots
+/// selected by their `/commands`. Mentions are deduplicated by the send path.
+fn resend_attachments(message: &Message, text: &str, edited: bool) -> Option<Vec<Attachment>> {
     if message.role != Role::User || message.notice {
         return None;
     }
-    let attachments: Vec<_> = message
-        .attachments
-        .iter()
-        .filter(|a| !matches!(a.content, AttachmentContent::Skill(_)))
-        .cloned()
-        .collect();
+    let attachments = if edited {
+        crate::skills::prompt::expand_command(text.to_owned(), message.attachments.clone(), |_| {
+            Ok(None)
+        })
+        .1
+    } else {
+        message.attachments.clone()
+    };
     (!text.trim().is_empty() || !attachments.is_empty()).then_some(attachments)
 }
 
@@ -170,6 +172,7 @@ fn create_branch(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::attachment::AttachmentContent;
     use crate::conversation::{Conversation, Status};
 
     fn image() -> Attachment {
@@ -196,21 +199,24 @@ mod tests {
         let mut c = Conversation::default();
         c.push_user_with("old text".into(), attachments.clone());
         assert_eq!(
-            resend_attachments(&c.messages()[0], "edited"),
+            resend_attachments(&c.messages()[0], "edited", true),
             Some(attachments.clone())
         );
-        assert_eq!(resend_attachments(&c.messages()[0], ""), Some(attachments));
+        assert_eq!(
+            resend_attachments(&c.messages()[0], "", true),
+            Some(attachments)
+        );
         c.push_user_with("".into(), vec![image()]);
         assert_eq!(
-            resend_attachments(&c.messages()[1], ""),
+            resend_attachments(&c.messages()[1], "", true),
             Some(vec![image()])
         );
         c.push_user("text only".into());
-        assert!(resend_attachments(&c.messages()[2], " ").is_none());
+        assert!(resend_attachments(&c.messages()[2], " ", true).is_none());
         c.push_notice("task news".into());
-        assert!(resend_attachments(&c.messages()[3], "changed").is_none());
+        assert!(resend_attachments(&c.messages()[3], "changed", true).is_none());
         c.start_reply();
-        assert!(resend_attachments(&c.messages()[4], "changed").is_none());
+        assert!(resend_attachments(&c.messages()[4], "changed", true).is_none());
     }
 
     #[test]
@@ -230,8 +236,60 @@ mod tests {
         let message = &c.messages()[0];
         let text = crate::skills::prompt::command_text(&message.text(), &message.attachments);
         assert_eq!(text, "/review question");
-        for text in [text.as_str(), "/other changed", "without skill", ""] {
-            assert_eq!(resend_attachments(message, text), Some(vec![image()]));
+        assert_eq!(
+            resend_attachments(message, &text, false),
+            Some(message.attachments.clone())
+        );
+        assert_eq!(
+            resend_attachments(message, "/review changed", true),
+            Some(message.attachments.clone())
+        );
+        for text in ["/other changed", "without skill", ""] {
+            assert_eq!(resend_attachments(message, text, true), Some(vec![image()]));
+        }
+    }
+
+    #[test]
+    fn regenerating_imported_skill_only_and_multiple_skill_messages_keeps_api_payloads() {
+        use crate::skills::prompt;
+
+        for names in [
+            vec!["deleted"],
+            vec!["deleted", "disabled", "replaced"],
+            vec!["deleted", "deleted"],
+        ] {
+            for text in ["", "question", "/other question", "/deleted question"] {
+                let mut c = Conversation::default();
+                let attachments = names
+                    .iter()
+                    .enumerate()
+                    .map(|(index, name)| Attachment {
+                        name: (*name).into(),
+                        path: Some(format!("/no-longer-present/{name}/SKILL.md")),
+                        content: AttachmentContent::Skill(format!(
+                            "saved {name} instructions {index}"
+                        )),
+                    })
+                    .collect();
+                c.push_user_with(text.into(), attachments);
+                let imported: Conversation =
+                    serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+                let message = &imported.messages()[0];
+                let text = prompt::command_text(&message.text(), &message.attachments);
+                let attachments = resend_attachments(message, &text, false).unwrap();
+                let (text, attachments, notice) = prompt::expand_command(text, attachments, |_| {
+                    panic!("regeneration must not consult the current catalog")
+                });
+                assert!(notice.is_none());
+                let mut resent = Conversation::default();
+                resent.push_user_with(text, attachments);
+                assert_eq!(
+                    crate::codex::conversation_input(&resent),
+                    crate::codex::conversation_input(&imported)
+                );
+                assert!(resend_attachments(message, "", true).is_none());
+                assert!(resend_attachments(message, "", false).is_some());
+            }
         }
     }
 
@@ -246,7 +304,7 @@ mod tests {
         assert!(crate::mentions::attach(&root, "@note.txt", &mut files).is_empty());
         let mut c = Conversation::default();
         c.push_user_with("see @note.txt".into(), files.clone());
-        let mut resent = resend_attachments(&c.messages()[0], "see @note.txt").unwrap();
+        let mut resent = resend_attachments(&c.messages()[0], "see @note.txt", true).unwrap();
         std::fs::write(&path, "changed on disk").unwrap();
         assert!(crate::mentions::attach(&root, "see @note.txt @note.txt", &mut resent).is_empty());
         assert_eq!(
