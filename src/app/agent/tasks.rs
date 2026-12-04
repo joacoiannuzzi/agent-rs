@@ -18,6 +18,7 @@ use serde_json::json;
 use crate::tools::shell::{self, ShellCall};
 use crate::tools::tasks::{self as task_tools, OutputCall, SpawnCall, StopCall, WriteCall};
 use crate::tools::terminal;
+use crate::turn::Operation;
 
 /// Turns in a row a chat can start by itself for task news before the user
 /// says something; keeps tasks that end at once from looping without end.
@@ -46,6 +47,9 @@ impl AgentApp {
         let Some(chat_id) = self.streaming.clone() else {
             return;
         };
+        let Some(operation) = self.turn.operation(call_id) else {
+            return;
+        };
         let dir = call.resolve_workdir(workdir);
         let id = self.tasks.start(
             &chat_id,
@@ -55,7 +59,7 @@ impl AgentApp {
             None,
         );
         self.backend
-            .start_background_shell(id.clone(), call, workdir.to_owned());
+            .start_background_shell(operation, id.clone(), call, workdir.to_owned());
         let result = format!(
             "The command is running in the background as task `{id}`. Read its output with \
 `{}` and stop it with `{}`; a <task-notification> message tells you when it exits.",
@@ -82,6 +86,9 @@ impl AgentApp {
         let Some(chat_id) = self.streaming.clone() else {
             return;
         };
+        let Some(operation) = self.turn.operation(call_id) else {
+            return;
+        };
         let dir = call.resolve_workdir(workdir);
         let wait = call.yield_time();
         let id = self.tasks.start(
@@ -95,7 +102,7 @@ impl AgentApp {
             task.interactive = true;
         }
         self.backend
-            .start_interactive_shell(id.clone(), call, workdir.to_owned());
+            .start_interactive_shell(operation, id.clone(), call, workdir.to_owned());
         let preface = format!(
             "The command is running in a terminal as task `{id}`. Type into it with `{}`, \
 which returns what it prints next; read it with `{}` and stop it with `{}`. A \
@@ -131,7 +138,9 @@ which returns what it prints next; read it with `{}` and stop it with `{}`. A \
             task_id,
             preface,
         });
-        self.backend.wake_after(call_id.to_owned(), wait);
+        if let Some(operation) = self.turn.operation(call_id) {
+            self.backend.wake_after(operation, wait);
+        }
     }
 
     /// Runs a `write_stdin` call: types into the interactive command, then
@@ -214,6 +223,9 @@ which returns what it prints next; read it with `{}` and stop it with `{}`. A \
     /// Starts a sub-agent for a `spawn_agent` call. In the background the call
     /// ends at once; otherwise it waits for the report.
     pub(super) fn spawn_agent(&mut self, call_id: &str, arguments: &str, workdir: &Path) {
+        let Some(operation) = self.turn.operation(call_id) else {
+            return;
+        };
         let call = match SpawnCall::parse(arguments) {
             Ok(call) => call,
             Err(error) => return self.finish_task_call(call_id, None, false, error.clone(), error),
@@ -273,7 +285,7 @@ which returns what it prints next; read it with `{}` and stop it with `{}`. A \
             });
         }
         job.hook_context.agent = Some(id.clone());
-        self.backend.start_agent(id.clone(), job);
+        self.backend.start_agent(operation, id.clone(), job);
         if call.run_in_background {
             let result = format!(
                 "The sub-agent is working in the background as task `{id}`. Keep going; a \
@@ -380,8 +392,16 @@ which returns what it prints next; read it with `{}` and stop it with `{}`. A \
         }
     }
 
-    pub(in crate::app) fn on_task_output(&mut self, task_id: &str, chunk: &str) {
+    pub(in crate::app) fn on_task_output(
+        &mut self,
+        operation: &Operation,
+        task_id: &str,
+        chunk: &str,
+    ) {
         self.tasks.push_output(task_id, chunk);
+        if !self.turn.owns(&operation.turn) {
+            return;
+        }
         // A sub-agent the turn waits for shows its log on the call's card.
         if let Some(call_id) = self
             .tasks
@@ -397,13 +417,27 @@ which returns what it prints next; read it with `{}` and stop it with `{}`. A \
         }
     }
 
-    pub(in crate::app) fn on_task_activity(&mut self, task_id: &str, activity: String) {
-        if let Some(task) = self.tasks.get_mut(task_id).filter(|t| t.is_running()) {
+    pub(in crate::app) fn on_task_activity(
+        &mut self,
+        operation: &Operation,
+        task_id: &str,
+        activity: String,
+    ) {
+        if let Some(task) = self
+            .tasks
+            .get_mut(task_id)
+            .filter(|t| t.is_running() && t.chat_id == operation.turn.chat_id)
+        {
             task.activity = Some(activity);
         }
     }
 
-    pub(in crate::app) fn on_task_finished(&mut self, task_id: &str, outcome: TaskOutcome) {
+    pub(in crate::app) fn on_task_finished(
+        &mut self,
+        operation: &Operation,
+        task_id: &str,
+        outcome: TaskOutcome,
+    ) {
         let (status, report) = match outcome {
             TaskOutcome::Shell(output) => match output.error {
                 Some(error) => (TaskStatus::Failed(error), None),
@@ -419,7 +453,9 @@ which returns what it prints next; read it with `{}` and stop it with `{}`. A \
         if !self.tasks.finish(task_id, status, report.clone()) {
             return; // Stopped already.
         }
-        if let Some(call_id) = self.tasks.get(task_id).and_then(|t| t.call_id.clone()) {
+        if self.turn.owns(&operation.turn)
+            && let Some(call_id) = self.tasks.get(task_id).and_then(|t| t.call_id.clone())
+        {
             let ok = failure.is_none();
             let text = report.or(failure).unwrap_or_default();
             self.finish_task_call(&call_id, None, ok, text.clone(), text);
@@ -537,8 +573,7 @@ which returns what it prints next; read it with `{}` and stop it with `{}`. A \
         if self.current.as_deref() == Some(chat_id) {
             self.hint.clear();
         }
-        self.streaming = Some(chat_id.to_owned());
-        self.rounds = 0;
+        self.begin_turn(chat_id);
         if !self.compact_before_send(chat_id) {
             self.request_round(chat_id);
         }

@@ -95,6 +95,29 @@ fn sse(items: &[Value]) -> String {
 }
 
 #[tokio::test]
+async fn incomplete_round_does_not_launch_its_foreground_patch() {
+    let dir = crate::checkpoints::tests::temp_dir("subagent-incomplete");
+    let reply = sse(&[json!({
+        "type": "custom_tool_call",
+        "call_id": "must-not-run",
+        "name": "apply_patch",
+        "input": "*** Begin Patch\n*** Add File: unexpected\n+data\n*** End Patch"
+    })])
+    .replace("response.completed", "response.incomplete");
+    let (base, _requests) = serve(vec![reply]).await;
+    let http = reqwest::Client::new();
+    let auth =
+        crate::auth::AuthStore::in_memory(http.clone(), crate::auth::tokens_for_tests("acct"));
+    let client = CodexClient::with_base_url(http, auth, &base);
+    let mut job = job(PermissionMode::Bypass);
+    job.workdir = dir.clone();
+    let report = run(&client, job, |_| {}).await;
+    assert!(report.unwrap_err().contains("cut short"));
+    assert!(!dir.join("unexpected").exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
 async fn works_through_tool_calls_to_a_report() {
     let dir = std::env::temp_dir().join(format!("agent-rs-subagent-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -116,10 +139,11 @@ async fn works_through_tool_calls_to_a_report() {
     let client = CodexClient::with_base_url(http, auth, &base);
     let mut job = job(PermissionMode::Ask);
     job.workdir = dir.clone();
-    let log = std::sync::Mutex::new(Vec::new());
-    let report = run(&client, job, |update| {
+    let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let updates = log.clone();
+    let report = run(&client, job, move |update| {
         if let Update::Log(line) = update {
-            log.lock().unwrap().push(line);
+            updates.lock().unwrap().push(line);
         }
     })
     .await;
@@ -157,7 +181,7 @@ async fn works_through_tool_calls_to_a_report() {
         outputs[1]
     );
     assert!(!dir.join("made.txt").exists());
-    let log = log.into_inner().unwrap();
+    let log = log.lock().unwrap();
     assert!(log.iter().any(|line| line == "$ touch made.txt"), "{log:?}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -492,14 +516,15 @@ async fn reports_the_files_its_patches_change() {
         arguments: "*** Begin Patch\n*** Update File: a.txt\n@@\n-one\n+two\n*** End Patch".into(),
         custom: true,
     };
-    let patches = std::sync::Mutex::new(Vec::new());
-    call.run(&client, &job, &|update| {
+    let patches = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let updates = patches.clone();
+    call.run(&client, &job, &move |update| {
         if let Update::Patch { call_id, changes } = update {
-            patches.lock().unwrap().push((call_id, changes));
+            updates.lock().unwrap().push((call_id, changes));
         }
     })
     .await;
-    let patches = patches.into_inner().unwrap();
+    let patches = patches.lock().unwrap();
     assert_eq!(patches.len(), 1);
     let (call_id, changes) = &patches[0];
     assert_eq!(call_id, "s1");
@@ -509,6 +534,69 @@ async fn reports_the_files_its_patches_change() {
         crate::checkpoints::FileState::Contents(b"one\n".to_vec())
     );
     assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "two\n");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn stopped_subagent_still_delivers_its_blocking_patch_effects() {
+    use std::sync::{Mutex, mpsc};
+    use std::time::Duration;
+
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let dir = crate::checkpoints::tests::temp_dir("subagent-stopped-patch");
+    std::fs::write(dir.join("file"), "before\n").unwrap();
+    let mut job = job(PermissionMode::Bypass);
+    job.workdir = dir.clone();
+    let http = reqwest::Client::new();
+    let auth =
+        crate::auth::AuthStore::in_memory(http.clone(), crate::auth::tokens_for_tests("acct"));
+    let client = CodexClient::with_base_url(http, auth, "http://127.0.0.1:9");
+    let call = Call {
+        call_id: "patch-in-stopped-agent".into(),
+        name: crate::tools::patch::NAME.into(),
+        arguments: "*** Begin Patch\n*** Update File: file\n@@\n-before\n+after\n*** End Patch"
+            .into(),
+        custom: true,
+    };
+    let (started_tx, started_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let release_rx = Arc::new(Mutex::new(release_rx));
+    let (effects_tx, effects_rx) = mpsc::channel();
+    let task = runtime.spawn(async move {
+        call.run(&client, &job, &move |update| {
+            if let Update::Patch { call_id, changes } = update {
+                started_tx.send(()).unwrap();
+                release_rx
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap();
+                effects_tx.send((call_id, changes)).unwrap();
+            }
+        })
+        .await
+    });
+    started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    task.abort();
+    let stopped = runtime.block_on(async {
+        tokio::time::timeout(Duration::from_secs(5), task)
+            .await
+            .unwrap()
+    });
+    assert!(stopped.unwrap_err().is_cancelled());
+    release_tx.send(()).unwrap();
+    let (call_id, changes) = effects_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(call_id, "patch-in-stopped-agent");
+    assert_eq!(changes.len(), 1);
+    assert_eq!(
+        changes[0].before,
+        crate::checkpoints::FileState::Contents(b"before\n".to_vec())
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("file")).unwrap(),
+        "after\n"
+    );
+    drop(runtime);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

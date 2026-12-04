@@ -19,6 +19,7 @@ mod settings;
 mod skills;
 mod tasks;
 mod tools;
+mod turn;
 
 use eframe::egui;
 

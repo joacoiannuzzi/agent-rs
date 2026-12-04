@@ -84,7 +84,10 @@ impl AgentApp {
         };
         match request {
             Ok(request) => {
-                let task = self.backend.review_call(call_id.to_owned(), request);
+                let Some(operation) = self.turn.operation(call_id) else {
+                    return;
+                };
+                let task = self.backend.review_call(operation, request);
                 self.update_tool(call_id, |run| run.auto_check.task = Some(task));
             }
             Err(reason) => self.keep_waiting(call_id, reason),

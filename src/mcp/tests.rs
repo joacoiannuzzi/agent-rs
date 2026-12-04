@@ -154,8 +154,16 @@ fn offers_tools_of_connected_servers() {
     assert!(!note.contains("sign in"), "{note}");
 
     // Unknown tools and bad arguments fail before anything is sent.
-    assert!(manager.call("c1".into(), "mcp__web__x", "{}").is_err());
-    assert!(manager.call("c2".into(), "mcp__fs__read", "[1]").is_err());
+    assert!(
+        manager
+            .call("c1".into(), "mcp__web__x", "{}", |_| {})
+            .is_err()
+    );
+    assert!(
+        manager
+            .call("c2".into(), "mcp__fs__read", "[1]", |_| {})
+            .is_err()
+    );
 
     // A stale event from an earlier start is ignored.
     manager.apply(McpEvent::Closed {

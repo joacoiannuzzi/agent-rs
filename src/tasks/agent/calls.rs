@@ -25,7 +25,7 @@ impl Call {
         &self,
         client: &CodexClient,
         job: &AgentJob,
-        on_update: &impl Fn(Update),
+        on_update: &(impl Fn(Update) + Clone + Send + Sync + 'static),
     ) -> Value {
         let pre = job.hooks.matching(Event::PreToolUse, &self.name);
         if !pre.is_empty() {
@@ -67,7 +67,7 @@ impl Call {
         client: &CodexClient,
         job: &AgentJob,
         call: NormalizedCall,
-        on_update: &impl Fn(Update),
+        on_update: &(impl Fn(Update) + Clone + Send + Sync + 'static),
     ) -> Value {
         let output = match call {
             NormalizedCall::Shell(call) => self.run_shell(client, job, call, on_update).await,
@@ -135,7 +135,7 @@ and MCP tools when they are offered.",
         job: &AgentJob,
         text: String,
         dir: PathBuf,
-        on_update: &impl Fn(Update),
+        on_update: &(impl Fn(Update) + Clone + Send + Sync + 'static),
     ) -> String {
         let summary = match patch::parse(&text) {
             Ok(hunks) => patch::summary(&hunks),
@@ -147,20 +147,26 @@ and MCP tools when they are offered.",
             return format!("The patch was not applied: {reason}");
         }
         on_update(Update::Activity("Editing files".into()));
-        let mut output = tokio::task::spawn_blocking(move || patch::apply(&text, &dir))
-            .await
-            .unwrap_or_else(|e| PatchOutput {
-                success: false,
-                summary: format!("The patch could not be applied: {e}"),
-                changes: Vec::new(),
-            });
-        // Even a patch that failed partway may have written some files.
-        if !output.changes.is_empty() {
-            on_update(Update::Patch {
-                call_id: self.call_id.clone(),
-                changes: std::mem::take(&mut output.changes),
-            });
-        }
+        let report = on_update.clone();
+        let call_id = self.call_id.clone();
+        let output = tokio::task::spawn_blocking(move || {
+            let mut output = patch::apply(&text, &dir);
+            // This worker outlives an aborted sub-agent. Deliver effects here,
+            // not in its cancellable async waiter (including partial failures).
+            if !output.changes.is_empty() {
+                report(Update::Patch {
+                    call_id,
+                    changes: std::mem::take(&mut output.changes),
+                });
+            }
+            output
+        })
+        .await
+        .unwrap_or_else(|e| PatchOutput {
+            success: false,
+            summary: format!("The patch could not be applied: {e}"),
+            changes: Vec::new(),
+        });
         output.for_model()
     }
 }

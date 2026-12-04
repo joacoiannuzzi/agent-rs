@@ -4,6 +4,7 @@
 //! when a round calls no tools.
 
 mod auto;
+mod events;
 mod hooks;
 pub(in crate::app) mod saved;
 mod tasks;
@@ -30,6 +31,7 @@ use crate::tools::patch::{self, PatchOutput};
 use crate::tools::shell::{self, ShellCall, ShellOutput};
 use crate::tools::tasks as task_tools;
 use crate::tools::ui;
+use crate::turn::Advance;
 
 /// Model rounds a turn runs before it pauses for the user to let it continue.
 const MAX_TOOL_ROUNDS: usize = 50;
@@ -83,8 +85,7 @@ impl AgentApp {
         self.persist(&id);
 
         self.current = Some(id.clone());
-        self.streaming = Some(id.clone());
-        self.rounds = 0;
+        self.begin_turn(&id);
         // Edits to hooks.json apply from the next message.
         self.hooks.refresh();
         if self.start_prompt_hooks(&id, &prompt, created) {
@@ -111,9 +112,14 @@ impl AgentApp {
     /// Stops the turn in progress, if any.
     pub(super) fn stop_turn(&mut self) {
         if self.streaming.is_some() {
-            self.backend.stop_chat();
             self.finish_stream(Status::Stopped);
         }
+    }
+
+    /// Begins a distinct lifecycle, even when continuing or regenerating a chat.
+    pub(super) fn begin_turn(&mut self, chat_id: &str) {
+        self.turn.begin(chat_id.to_owned());
+        self.streaming = Some(chat_id.to_owned());
     }
 
     pub(super) fn on_stream_event(&mut self, event: StreamEvent) {
@@ -176,10 +182,10 @@ impl AgentApp {
             StreamEvent::Usage(usage) => self.on_usage(usage),
             StreamEvent::Completed => {
                 self.backend.finish_chat();
+                self.turn.complete_round();
                 self.advance_turn();
             }
             StreamEvent::Incomplete(reason) => {
-                self.backend.finish_chat();
                 self.finish_stream(Status::Incomplete(reason));
             }
             StreamEvent::Retrying {
@@ -227,7 +233,6 @@ impl AgentApp {
     }
 
     pub(super) fn on_stream_failed(&mut self, error: String) {
-        self.backend.finish_chat();
         self.finish_stream(Status::Failed(error));
     }
 
@@ -346,6 +351,9 @@ impl AgentApp {
 
     /// Starts a pending tool call; `auto` marks it as run without asking.
     fn run_tool(&mut self, call_id: &str, auto: bool) {
+        let Some(operation) = self.turn.operation(call_id) else {
+            return;
+        };
         let mut job = None;
         self.update_tool(call_id, |run| {
             if run.state == ToolState::Pending {
@@ -366,20 +374,18 @@ impl AgentApp {
                 Ok(call) if call.run_in_background => {
                     self.start_background_shell(call_id, call, &workdir)
                 }
-                Ok(call) => self.backend.run_shell(call_id.to_owned(), call, workdir),
+                Ok(call) => self.backend.run_shell(operation, call, workdir),
                 Err(error) => self.on_tool_finished(call_id, ShellOutput::error(error)),
             },
             ToolKind::Patch => {
                 let dir = command_dir(&run, &workdir);
-                self.backend.run_patch(call_id.to_owned(), run.command, dir);
+                self.backend.run_patch(operation, run.command, dir);
             }
             ToolKind::Read if run.name == skills::tool::NAME => {
                 self.run_load_skill(call_id, &run.arguments)
             }
             ToolKind::Read => match FileCall::parse(&run.name, &run.arguments) {
-                Ok(call) => self
-                    .backend
-                    .run_file_tool(call_id.to_owned(), call, workdir),
+                Ok(call) => self.backend.run_file_tool(operation, call, workdir),
                 Err(text) => self.on_file_tool_finished(call_id, FileOutput::error(text)),
             },
             // Interface tools never wait for approval: `ui::open` set them up.
@@ -389,9 +395,9 @@ impl AgentApp {
                 self.run_task_tool(call_id, &run.name, &run.arguments)
             }
             ToolKind::Mcp => {
-                let started =
-                    self.backend
-                        .run_mcp_tool(call_id.to_owned(), &run.name, &run.arguments);
+                let started = self
+                    .backend
+                    .run_mcp_tool(operation, &run.name, &run.arguments);
                 if let Err(error) = started {
                     self.on_mcp_tool_finished(call_id, McpOutput::error(error));
                 }
@@ -438,7 +444,6 @@ impl AgentApp {
     }
 
     pub(super) fn on_patch_finished(&mut self, call_id: &str, output: PatchOutput) {
-        self.record_patch(call_id, &output.changes);
         self.finish_tool(call_id, |run| {
             run.exit_code = Some(if output.success { 0 } else { 1 });
             run.result = Some(output.for_model());
@@ -493,12 +498,15 @@ impl AgentApp {
         let Some(reply) = self.streaming_reply() else {
             return;
         };
-        if reply.has_open_tools() || hooks_busy {
+        let waiting = reply.has_open_tools() || hooks_busy;
+        let answered = if waiting { 0 } else { reply.answer_tools() };
+        let advance = self.turn.advance(waiting, answered, MAX_TOOL_ROUNDS);
+        if advance == Advance::Wait {
             // Waiting on the user, a running command or the user's hooks.
             self.persist(&id);
             return;
         }
-        if reply.answer_tools() == 0 {
+        if advance == Advance::Done {
             self.finish_stream(Status::Done);
             self.request_title(&id);
             self.request_hint(&id);
@@ -506,8 +514,7 @@ impl AgentApp {
             self.deliver_task_news();
             return;
         }
-        self.rounds += 1;
-        if self.rounds >= MAX_TOOL_ROUNDS {
+        if advance == Advance::RoundLimit {
             // The results so far are kept; Continue sends them on.
             self.finish_stream(Status::RoundLimit(MAX_TOOL_ROUNDS));
             return;
@@ -540,8 +547,7 @@ impl AgentApp {
         chat.conversation.resume_reply();
         self.persist(&id);
         self.hint.clear();
-        self.streaming = Some(id.clone());
-        self.rounds = 0;
+        self.begin_turn(&id);
         if !self.compact_before_send(&id) {
             self.request_round(&id);
         }
@@ -555,7 +561,11 @@ impl AgentApp {
             self.finish_stream(Status::Failed("Choose a model to continue.".into()));
             return;
         };
-        self.backend.send_chat(request);
+        let Some(turn) = self.turn.active().cloned() else {
+            return;
+        };
+        self.turn.start_round();
+        self.backend.send_chat(turn, request);
     }
 
     /// The request a model round in this chat sends now (`chat_id` is `None`
@@ -608,10 +618,15 @@ impl AgentApp {
 
     /// Ends the turn in progress with `status` and saves its chat.
     pub(super) fn finish_stream(&mut self, status: Status) {
+        // Every terminal path cancels foreground work, not only the Stop button.
+        // Deliberate background tasks live in a separate backend registry.
+        self.backend.stop_chat();
         self.reconnecting = None;
-        let Some(id) = self.streaming.take() else {
+        self.streaming = None;
+        let Some(owner) = self.turn.finish() else {
             return;
         };
+        let id = owner.chat_id;
         self.end_turn_tasks(&id);
         self.end_turn_hooks(&id, &status);
         if let Some(chat) = self.chats.get_mut(&id) {

@@ -41,8 +41,11 @@ impl AgentApp {
             return;
         };
         let context = self.hook_context(&chat_id);
+        let Some(operation) = self.turn.operation(&run.call_id) else {
+            return;
+        };
         self.backend.run_pre_tool_hooks(
-            run.call_id.clone(),
+            operation,
             &self.hooks.config,
             context,
             run.name.clone(),
@@ -93,8 +96,11 @@ impl AgentApp {
         };
         let context = self.hook_context(&chat_id);
         self.hooks.post_running.insert(run.call_id.clone());
+        let Some(operation) = self.turn.operation(&run.call_id) else {
+            return;
+        };
         self.backend.run_post_tool_hooks(
-            run.call_id.clone(),
+            operation,
             &self.hooks.config,
             context,
             (run.name.clone(), run.arguments.clone()),
@@ -139,12 +145,12 @@ impl AgentApp {
         }
         let undo = undo_for(resend, created);
         let context = self.hook_context(chat_id);
-        let task = self.backend.run_prompt_hooks(
-            chat_id.to_owned(),
-            &self.hooks.config,
-            context,
-            prompt.to_owned(),
-        );
+        let Some(turn) = self.turn.active().cloned() else {
+            return false;
+        };
+        let task =
+            self.backend
+                .run_prompt_hooks(turn, &self.hooks.config, context, prompt.to_owned());
         self.hooks.prompt = Some(PromptHooks { task, undo });
         true
     }
@@ -191,6 +197,8 @@ impl AgentApp {
     /// the message box (another chat is open, or it isn't empty) is shown
     /// with the reason instead.
     fn take_back_message(&mut self, chat_id: &str, undo: PromptUndo, reason: String) {
+        self.backend.stop_chat();
+        self.turn.finish();
         self.streaming = None;
         let folder = self.workdir_for(Some(chat_id));
         let Some(chat) = self.chats.get_mut(chat_id) else {

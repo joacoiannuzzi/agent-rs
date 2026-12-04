@@ -175,11 +175,13 @@ impl CheckpointsState {
 }
 
 impl AgentApp {
-    /// Keeps what an applied patch changed, under the turn in progress.
-    pub(super) fn record_patch(&mut self, call_id: &str, changes: &[FileChange]) {
-        if let Some(chat_id) = self.streaming.clone() {
-            self.record_changes(&chat_id, call_id, None, changes);
-        }
+    /// Keeps effects under the captured owner, even after its turn has stopped.
+    pub(super) fn record_patch(
+        &mut self,
+        operation: &crate::turn::Operation,
+        changes: &[FileChange],
+    ) {
+        self.record_changes(&operation.turn.chat_id, &operation.call_id, None, changes);
     }
 
     /// Keeps what a sub-agent's patch changed, under the `spawn_agent` call
@@ -187,19 +189,14 @@ impl AgentApp {
     /// when the sub-agent ran in the background.
     pub(super) fn record_task_patch(
         &mut self,
-        task_id: &str,
+        operation: &crate::turn::Operation,
         call_id: &str,
         changes: &[FileChange],
     ) {
-        let Some(task) = self.tasks.get(task_id) else {
-            return;
-        };
-        let Some(spawned_by) = task.spawned_by.clone() else {
-            return;
-        };
-        let chat_id = task.chat_id.clone();
+        let spawned_by = &operation.call_id;
+        let chat_id = &operation.turn.chat_id;
         let id = format!("{spawned_by}/{call_id}");
-        self.record_changes(&chat_id, &id, Some(&spawned_by), changes);
+        self.record_changes(chat_id, &id, Some(spawned_by), changes);
     }
 
     fn record_changes(

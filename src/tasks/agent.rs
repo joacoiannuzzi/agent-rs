@@ -92,7 +92,7 @@ pub enum Update {
 pub async fn run(
     client: &CodexClient,
     job: AgentJob,
-    on_update: impl Fn(Update) + Send + Sync,
+    on_update: impl Fn(Update) + Clone + Send + Sync + 'static,
 ) -> Result<String, String> {
     let mut input = vec![message_item("user", &job.prompt)];
     for _ in 0..job.max_rounds {
@@ -102,10 +102,12 @@ pub async fn run(
         for text in items.iter().filter_map(message_text) {
             on_update(Update::Log(text));
         }
+        // A truncated round is terminal, even if it emitted complete tool
+        // items first. Do not start new side effects from an incomplete reply.
+        if let Some(reason) = incomplete {
+            return Err(format!("Its reply was cut short: {reason}"));
+        }
         if calls.is_empty() {
-            if let Some(reason) = incomplete {
-                return Err(format!("Its reply was cut short: {reason}"));
-            }
             let report = items
                 .iter()
                 .filter_map(message_text)

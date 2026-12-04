@@ -93,6 +93,7 @@ user's approval unless approval is off or the tool only reads.",
         call_id: String,
         function: &str,
         arguments: &str,
+        notify: impl FnOnce(McpEvent) + Send + 'static,
     ) -> Result<JoinHandle<()>, String> {
         let arguments = parse_arguments(arguments)?;
         let tool = self.tool(function).ok_or_else(|| {
@@ -104,7 +105,7 @@ user's approval unless approval is off or the tool only reads.",
             .server(&tool.server)
             .and_then(|s| s.connection.clone())
             .ok_or_else(|| format!("The MCP server `{}` isn't connected.", tool.server))?;
-        let (name, notify) = (tool.def.name.clone(), self.notify.clone());
+        let name = tool.def.name.clone();
         Ok(self.rt.spawn(async move {
             let output = match connection.call_tool(&name, arguments, CALL_TIMEOUT).await {
                 Ok(result) => McpOutput::from_result(&result),

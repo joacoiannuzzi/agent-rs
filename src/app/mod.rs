@@ -55,10 +55,10 @@ pub struct AgentApp {
     chats: Chats,
     /// The open chat; `None` is a new chat that has no messages yet.
     current: Option<ChatId>,
-    /// The chat whose turn is in progress (streaming or waiting on a tool), if any.
+    /// Read-only UI projection of `turn.active()`; changed only by lifecycle helpers.
     streaming: Option<ChatId>,
-    /// Model rounds so far in the turn in progress.
-    rounds: usize,
+    /// Pure lifecycle state; the UI projection is retained during gradual extraction.
+    turn: crate::turn::TurnController,
     /// Where commands run when neither the chat nor the settings pick a folder: home.
     workdir: PathBuf,
     /// The folder picked for the chat that has no messages yet, if any.
@@ -136,7 +136,7 @@ impl AgentApp {
             chats,
             current: None,
             streaming: None,
-            rounds: 0,
+            turn: Default::default(),
             permission_mode: PermissionMode::Ask,
             saved_rules,
             shared_mode: Arc::new(RwLock::new(PermissionMode::Ask)),
@@ -175,26 +175,22 @@ impl AgentApp {
 
     fn handle_event(&mut self, event: BackendEvent) {
         match event {
-            BackendEvent::Stream { id, event } => {
-                if self.backend.is_current_chat(id) {
+            BackendEvent::Stream { id, turn, event } => {
+                if self.turn.owns(&turn) && self.backend.is_current_chat(id) {
                     self.on_stream_event(event);
                 }
             }
-            BackendEvent::StreamFailed { id, error } => {
-                if self.backend.is_current_chat(id) {
+            BackendEvent::StreamFailed { id, turn, error } => {
+                if self.turn.owns(&turn) && self.backend.is_current_chat(id) {
                     self.on_stream_failed(error);
                 }
             }
-            BackendEvent::ToolOutput { call_id, chunk } => self.on_tool_output(&call_id, &chunk),
-            BackendEvent::ToolFinished { call_id, output } => {
-                self.on_tool_finished(&call_id, output)
+            BackendEvent::StreamSignedOut { id, turn, reason } => {
+                if self.turn.owns(&turn) && self.backend.is_current_chat(id) {
+                    self.handle_event(BackendEvent::SignedOut(reason));
+                }
             }
-            BackendEvent::PatchFinished { call_id, output } => {
-                self.on_patch_finished(&call_id, output)
-            }
-            BackendEvent::FileToolFinished { call_id, output } => {
-                self.on_file_tool_finished(&call_id, output)
-            }
+            BackendEvent::Tool { operation, event } => self.on_tool_event(operation, event),
             BackendEvent::Models(Ok(models)) => {
                 if !models.iter().any(|m| m.slug == self.settings.model)
                     && let Some(first) = models.first()
@@ -254,37 +250,33 @@ impl AgentApp {
                 self.sign_out(Some(reason));
             }
             BackendEvent::Compacted { id, result } => self.on_compacted(id, result),
-            BackendEvent::TaskOutput { task_id, chunk } => self.on_task_output(&task_id, &chunk),
-            BackendEvent::TaskActivity { task_id, activity } => {
-                self.on_task_activity(&task_id, activity)
-            }
-            BackendEvent::TaskPatch {
+            BackendEvent::TaskOutput {
+                operation,
                 task_id,
+                chunk,
+            } => self.on_task_output(&operation, &task_id, &chunk),
+            BackendEvent::TaskActivity {
+                operation,
+                task_id,
+                activity,
+            } => self.on_task_activity(&operation, &task_id, activity),
+            BackendEvent::TaskPatch {
+                operation,
                 call_id,
                 changes,
-            } => self.record_task_patch(&task_id, &call_id, &changes),
-            BackendEvent::TaskFinished { task_id, outcome } => {
-                self.on_task_finished(&task_id, outcome)
-            }
-            BackendEvent::TaskWaitElapsed { call_id } => self.on_task_wait_elapsed(&call_id),
-            BackendEvent::Mcp(event) => self.on_mcp_event(event),
-            BackendEvent::Reviewed {
-                id,
-                call_id,
-                result,
-            } => self.on_reviewed(id, &call_id, result),
-            BackendEvent::Limits(limits) => self.rate_limits = Some(limits),
-            BackendEvent::PreToolHooks { call_id, outcome } => {
-                self.on_pre_tool_hooks(&call_id, outcome)
-            }
-            BackendEvent::PostToolHooks { call_id, note } => {
-                self.on_post_tool_hooks(&call_id, note)
-            }
-            BackendEvent::PromptHooks {
-                id,
-                chat_id,
+            } => self.record_task_patch(&operation, &call_id, &changes),
+            BackendEvent::TaskFinished {
+                operation,
+                task_id,
                 outcome,
-            } => self.on_prompt_hooks(id, &chat_id, outcome),
+            } => self.on_task_finished(&operation, &task_id, outcome),
+            BackendEvent::Mcp(event) => self.on_mcp_event(event),
+            BackendEvent::Limits(limits) => self.rate_limits = Some(limits),
+            BackendEvent::PromptHooks { id, turn, outcome } => {
+                if self.turn.owns(&turn) {
+                    self.on_prompt_hooks(id, &turn.chat_id, outcome);
+                }
+            }
         }
     }
 

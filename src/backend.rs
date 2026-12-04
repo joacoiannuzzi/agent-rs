@@ -1,6 +1,11 @@
 //! Runs network work on a tokio runtime and reports back to the UI thread
 //! through a channel, waking egui on every event.
 
+mod foreground;
+mod tool_events;
+use tool_events::ToolEmitter;
+pub use tool_events::ToolEvent;
+
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -19,25 +24,33 @@ use crate::codex::{
     SideRequest, StreamEvent, TitleRequest,
 };
 use crate::hooks::run as hook_run;
-use crate::hooks::{Event, HookConfig, HookContext, PreOutcome, PromptOutcome};
+use crate::hooks::{Event, HookConfig, HookContext, PromptOutcome};
 use crate::mcp::{McpEvent, McpManager};
-use crate::permissions::{Decision, classifier};
+use crate::permissions::classifier;
 use crate::tasks::agent::{self as subagent, AgentJob, Update};
 use crate::tools::files::{FileCall, FileOutput};
-use crate::tools::patch::{self, PatchOutput};
+use crate::tools::patch;
 use crate::tools::shell::{ShellCall, ShellOutput};
 use crate::tools::terminal;
+use crate::turn::{Operation, TurnId};
 
 pub type TaskId = u64;
 
 pub enum BackendEvent {
     Stream {
         id: TaskId,
+        turn: TurnId,
         event: StreamEvent,
     },
     StreamFailed {
         id: TaskId,
+        turn: TurnId,
         error: String,
+    },
+    StreamSignedOut {
+        id: TaskId,
+        turn: TurnId,
+        reason: String,
     },
     Models(Result<Vec<ModelInfo>, String>),
     Title {
@@ -50,22 +63,10 @@ pub enum BackendEvent {
         request: u64,
         result: Result<Option<String>, String>,
     },
-    /// More output from a running shell command.
-    ToolOutput {
-        call_id: String,
-        chunk: String,
-    },
-    ToolFinished {
-        call_id: String,
-        output: ShellOutput,
-    },
-    PatchFinished {
-        call_id: String,
-        output: PatchOutput,
-    },
-    FileToolFinished {
-        call_id: String,
-        output: FileOutput,
+    /// Foreground results must be checked against their owner before changing a reply.
+    Tool {
+        operation: Operation,
+        event: ToolEvent,
     },
     LoginUrl {
         id: TaskId,
@@ -77,12 +78,6 @@ pub enum BackendEvent {
     },
     /// The session is no longer valid.
     SignedOut(String),
-    /// Auto mode's classifier decided about a waiting tool call (or failed).
-    Reviewed {
-        id: TaskId,
-        call_id: String,
-        result: Result<Decision, String>,
-    },
     /// A conversation summary for compaction is ready (or failed).
     Compacted {
         id: TaskId,
@@ -92,45 +87,34 @@ pub enum BackendEvent {
     Mcp(McpEvent),
     /// More output from a background command, or a line of a sub-agent's log.
     TaskOutput {
+        operation: Operation,
         task_id: String,
         chunk: String,
     },
     /// What a sub-agent is doing now.
     TaskActivity {
+        operation: Operation,
         task_id: String,
         activity: String,
     },
     /// A sub-agent's patch changed files, for undo.
     TaskPatch {
-        task_id: String,
+        operation: Operation,
         call_id: String,
         changes: Vec<FileChange>,
     },
     /// A background command or sub-agent ended by itself.
     TaskFinished {
+        operation: Operation,
         task_id: String,
         outcome: TaskOutcome,
     },
-    /// A `task_output` call waited as long as it asked to.
-    TaskWaitElapsed {
-        call_id: String,
-    },
     /// The ChatGPT plan's usage limits, as the latest response reported them.
     Limits(RateLimits),
-    /// The PreToolUse hooks for a call finished.
-    PreToolHooks {
-        call_id: String,
-        outcome: PreOutcome,
-    },
-    /// The PostToolUse hooks for a call finished, with their note, if any.
-    PostToolHooks {
-        call_id: String,
-        note: Option<String>,
-    },
     /// The UserPromptSubmit hooks for a message finished.
     PromptHooks {
         id: TaskId,
-        chat_id: ChatId,
+        turn: TurnId,
         outcome: PromptOutcome,
     },
 }
@@ -247,23 +231,30 @@ impl Backend {
 
     // ---- chat ----
 
-    pub fn send_chat(&mut self, request: ChatRequest) {
+    pub fn send_chat(&mut self, turn: TurnId, request: ChatRequest) {
         self.stop_chat();
         let id = self.take_id();
         let client = self.client.clone();
         let emit = self.emitter.clone();
         let handle = self.rt.spawn(async move {
             let sink = emit.clone();
+            let owner = turn.clone();
             let result = client
                 .stream_chat(request, move |event| {
-                    sink.send(BackendEvent::Stream { id, event })
+                    sink.send(BackendEvent::Stream {
+                        id,
+                        turn: owner.clone(),
+                        event,
+                    })
                 })
                 .await;
             match result {
                 Ok(()) => {}
-                Err(ApiError::SignedOut(reason)) => emit.send(BackendEvent::SignedOut(reason)),
+                Err(ApiError::SignedOut(reason)) => {
+                    emit.send(BackendEvent::StreamSignedOut { id, turn, reason })
+                }
                 Err(ApiError::Message(error)) => {
-                    emit.send(BackendEvent::StreamFailed { id, error })
+                    emit.send(BackendEvent::StreamFailed { id, turn, error })
                 }
             }
         });
@@ -287,9 +278,7 @@ impl Backend {
     /// Cancels the streaming reply and any running commands.
     /// Returns whether a reply was streaming.
     pub fn stop_chat(&mut self) -> bool {
-        for task in self.tools.drain(..) {
-            task.abort();
-        }
+        foreground::cancel(&mut self.tools);
         match self.chat.take() {
             Some(task) => {
                 task.handle.abort();
@@ -302,62 +291,60 @@ impl Backend {
     // ---- tools ----
 
     /// Runs a shell command, reporting its output as it arrives and its result at the end.
-    pub fn run_shell(&mut self, call_id: String, call: ShellCall, default_dir: PathBuf) {
-        let emit = self.emitter.clone();
+    pub fn run_shell(&mut self, operation: Operation, call: ShellCall, default_dir: PathBuf) {
+        let emit = ToolEmitter::new(self.emitter.clone(), operation);
         let handle = self.rt.spawn(async move {
             let output = call
                 .run(&default_dir, |chunk| {
-                    emit.send(BackendEvent::ToolOutput {
-                        call_id: call_id.clone(),
-                        chunk: chunk.to_owned(),
-                    })
+                    emit.send(ToolEvent::Output(chunk.to_owned()))
                 })
                 .await;
-            emit.send(BackendEvent::ToolFinished { call_id, output });
+            emit.send(ToolEvent::ShellFinished(output));
         });
         self.tools.retain(|task| !task.is_finished());
         self.tools.push(handle);
     }
 
-    /// Applies a patch with paths relative to `dir`.
-    pub fn run_patch(&mut self, call_id: String, patch_text: String, dir: PathBuf) {
-        let emit = self.emitter.clone();
-        let handle = self.rt.spawn(async move {
-            let output = tokio::task::spawn_blocking(move || patch::apply(&patch_text, &dir))
-                .await
-                .unwrap_or_else(|e| PatchOutput {
-                    success: false,
-                    summary: format!("The patch could not be applied: {e}"),
-                    changes: Vec::new(),
-                });
-            emit.send(BackendEvent::PatchFinished { call_id, output });
+    /// Applies a patch with paths relative to `dir`. A started blocking worker
+    /// reports its effects to the original owner even after cancellation.
+    pub fn run_patch(&mut self, operation: Operation, patch_text: String, dir: PathBuf) {
+        let emit = ToolEmitter::new(self.emitter.clone(), operation);
+        let handle = foreground::patch(self.rt.handle(), emit, move || {
+            patch::apply(&patch_text, &dir)
         });
         self.tools.retain(|task| !task.is_finished());
         self.tools.push(handle);
     }
 
     /// Runs a read-only file tool; relative paths start at `dir`.
-    pub fn run_file_tool(&mut self, call_id: String, call: FileCall, dir: PathBuf) {
-        let emit = self.emitter.clone();
+    pub fn run_file_tool(&mut self, operation: Operation, call: FileCall, dir: PathBuf) {
+        let emit = ToolEmitter::new(self.emitter.clone(), operation);
         let handle = self.rt.spawn(async move {
             let output = tokio::task::spawn_blocking(move || call.run(&dir))
                 .await
                 .unwrap_or_else(|e| FileOutput::error(format!("The tool failed: {e}")));
-            emit.send(BackendEvent::FileToolFinished { call_id, output });
+            emit.send(ToolEvent::FileFinished(output));
         });
         self.tools.retain(|task| !task.is_finished());
         self.tools.push(handle);
     }
 
-    /// Calls an MCP tool; `Mcp(CallFinished)` brings the result. Fails right
+    /// Calls an MCP tool; `ToolEvent::McpFinished` brings the result. Fails right
     /// away if the tool is gone or the arguments are malformed.
     pub fn run_mcp_tool(
         &mut self,
-        call_id: String,
+        operation: Operation,
         function: &str,
         arguments: &str,
     ) -> Result<(), String> {
-        let handle = self.mcp.call(call_id, function, arguments)?;
+        let emit = ToolEmitter::new(self.emitter.clone(), operation.clone());
+        let handle = self
+            .mcp
+            .call(operation.call_id, function, arguments, move |event| {
+                if let McpEvent::CallFinished { output, .. } = event {
+                    emit.send(ToolEvent::McpFinished(output));
+                }
+            })?;
         self.tools.retain(|task| !task.is_finished());
         self.tools.push(handle);
         Ok(())
@@ -367,19 +354,27 @@ impl Backend {
 
     /// Starts a command that keeps running after the call returns, until it
     /// ends or `stop_task` kills it (and what it started).
-    pub fn start_background_shell(&mut self, task_id: String, call: ShellCall, dir: PathBuf) {
+    pub fn start_background_shell(
+        &mut self,
+        operation: Operation,
+        task_id: String,
+        call: ShellCall,
+        dir: PathBuf,
+    ) {
         let emit = self.emitter.clone();
         let id = task_id.clone();
         let handle = self.rt.spawn(async move {
             let output = call
                 .run_in_background(&dir, |chunk| {
                     emit.send(BackendEvent::TaskOutput {
+                        operation: operation.clone(),
                         task_id: id.clone(),
                         chunk: chunk.to_owned(),
                     })
                 })
                 .await;
             emit.send(BackendEvent::TaskFinished {
+                operation,
                 task_id: id,
                 outcome: TaskOutcome::Shell(output),
             });
@@ -389,19 +384,27 @@ impl Backend {
 
     /// Starts a command in a terminal that takes input from
     /// `write_task_input`, running until it ends or `stop_task` kills it.
-    pub fn start_interactive_shell(&mut self, task_id: String, call: ShellCall, dir: PathBuf) {
+    pub fn start_interactive_shell(
+        &mut self,
+        operation: Operation,
+        task_id: String,
+        call: ShellCall,
+        dir: PathBuf,
+    ) {
         let emit = self.emitter.clone();
         let id = task_id.clone();
         let (input, input_rx) = tokio::sync::mpsc::unbounded_channel();
         let handle = self.rt.spawn(async move {
             let output = terminal::run(&call, &dir, input_rx, |chunk| {
                 emit.send(BackendEvent::TaskOutput {
+                    operation: operation.clone(),
                     task_id: id.clone(),
                     chunk: chunk.to_owned(),
                 })
             })
             .await;
             emit.send(BackendEvent::TaskFinished {
+                operation,
                 task_id: id,
                 outcome: TaskOutcome::Shell(output),
             });
@@ -426,30 +429,34 @@ impl Backend {
     }
 
     /// Starts a sub-agent; `TaskFinished` brings its report.
-    pub fn start_agent(&mut self, task_id: String, job: AgentJob) {
+    pub fn start_agent(&mut self, operation: Operation, task_id: String, job: AgentJob) {
         let client = self.client.clone();
         let emit = self.emitter.clone();
         let id = task_id.clone();
         let handle = self.rt.spawn(async move {
             let updates = emit.clone();
             let update_id = id.clone();
+            let owner = operation.clone();
             let result = subagent::run(&client, job, move |update| match update {
                 Update::Activity(activity) => updates.send(BackendEvent::TaskActivity {
+                    operation: owner.clone(),
                     task_id: update_id.clone(),
                     activity,
                 }),
                 Update::Log(line) => updates.send(BackendEvent::TaskOutput {
+                    operation: owner.clone(),
                     task_id: update_id.clone(),
                     chunk: format!("{}\n", line.trim_end()),
                 }),
                 Update::Patch { call_id, changes } => updates.send(BackendEvent::TaskPatch {
-                    task_id: update_id.clone(),
+                    operation: owner.clone(),
                     call_id,
                     changes,
                 }),
             })
             .await;
             emit.send(BackendEvent::TaskFinished {
+                operation,
                 task_id: id,
                 outcome: TaskOutcome::Agent(result),
             });
@@ -478,12 +485,12 @@ impl Backend {
         }
     }
 
-    /// Sends `TaskWaitElapsed` after `after`, unless the turn is stopped first.
-    pub fn wake_after(&mut self, call_id: String, after: Duration) {
-        let emit = self.emitter.clone();
+    /// Sends `ToolEvent::WaitElapsed` after `after`, unless the turn stops first.
+    pub fn wake_after(&mut self, operation: Operation, after: Duration) {
+        let emit = ToolEmitter::new(self.emitter.clone(), operation);
         let handle = self.rt.spawn(async move {
             tokio::time::sleep(after).await;
-            emit.send(BackendEvent::TaskWaitElapsed { call_id });
+            emit.send(ToolEvent::WaitElapsed);
         });
         self.tools.retain(|task| !task.is_finished());
         self.tools.push(handle);
@@ -500,10 +507,10 @@ impl Backend {
     /// Asks the classifier whether a waiting tool call can run without asking,
     /// giving up after `classifier::TIMEOUT`. Stopping the turn cancels it.
     /// Returns the id its `Reviewed` event carries.
-    pub fn review_call(&mut self, call_id: String, request: SideRequest) -> TaskId {
+    pub fn review_call(&mut self, operation: Operation, request: SideRequest) -> TaskId {
         let id = self.take_id();
         let client = self.client.clone();
-        let emit = self.emitter.clone();
+        let emit = ToolEmitter::new(self.emitter.clone(), operation);
         let handle = self.rt.spawn(async move {
             let result =
                 match tokio::time::timeout(classifier::TIMEOUT, client.complete(request)).await {
@@ -511,11 +518,7 @@ impl Backend {
                     Ok(Err(ApiError::SignedOut(e) | ApiError::Message(e))) => Err(e),
                     Err(_) => Err("It took too long.".into()),
                 };
-            emit.send(BackendEvent::Reviewed {
-                id,
-                call_id,
-                result,
-            });
+            emit.send(ToolEvent::Reviewed { id, result });
         });
         self.tools.retain(|task| !task.is_finished());
         self.tools.push(handle);
@@ -524,31 +527,31 @@ impl Backend {
 
     // ---- hooks ----
 
-    /// Runs the PreToolUse hooks that match a call; `PreToolHooks` brings
+    /// Runs the PreToolUse hooks that match a call; `ToolEvent::PreHooks` brings
     /// what they decided. Stopping the turn stops them.
     pub fn run_pre_tool_hooks(
         &mut self,
-        call_id: String,
+        operation: Operation,
         hooks: &HookConfig,
         context: HookContext,
         tool: String,
         arguments: String,
     ) {
         let hooks = hooks.matching(Event::PreToolUse, &tool);
-        let emit = self.emitter.clone();
+        let emit = ToolEmitter::new(self.emitter.clone(), operation);
         let handle = self.rt.spawn(async move {
             let outcome = hook_run::pre_tool_use(&hooks, &context, &tool, &arguments).await;
-            emit.send(BackendEvent::PreToolHooks { call_id, outcome });
+            emit.send(ToolEvent::PreHooks(outcome));
         });
         self.tools.retain(|task| !task.is_finished());
         self.tools.push(handle);
     }
 
     /// Runs the PostToolUse hooks that match a call that ran with `result`;
-    /// `PostToolHooks` brings their note. Stopping the turn stops them.
+    /// `ToolEvent::PostHooks` brings their note. Stopping the turn stops them.
     pub fn run_post_tool_hooks(
         &mut self,
-        call_id: String,
+        operation: Operation,
         hooks: &HookConfig,
         context: HookContext,
         call: (String, String),
@@ -556,10 +559,10 @@ impl Backend {
     ) {
         let (tool, arguments) = call;
         let hooks = hooks.matching(Event::PostToolUse, &tool);
-        let emit = self.emitter.clone();
+        let emit = ToolEmitter::new(self.emitter.clone(), operation);
         let handle = self.rt.spawn(async move {
             let note = hook_run::post_tool_use(&hooks, &context, &tool, &arguments, &result).await;
-            emit.send(BackendEvent::PostToolHooks { call_id, note });
+            emit.send(ToolEvent::PostHooks(note));
         });
         self.tools.retain(|task| !task.is_finished());
         self.tools.push(handle);
@@ -570,7 +573,7 @@ impl Backend {
     /// stops them.
     pub fn run_prompt_hooks(
         &mut self,
-        chat_id: ChatId,
+        turn: TurnId,
         hooks: &HookConfig,
         context: HookContext,
         prompt: String,
@@ -580,11 +583,7 @@ impl Backend {
         let emit = self.emitter.clone();
         let handle = self.rt.spawn(async move {
             let outcome = hook_run::user_prompt_submit(&hooks, &context, &prompt).await;
-            emit.send(BackendEvent::PromptHooks {
-                id,
-                chat_id,
-                outcome,
-            });
+            emit.send(BackendEvent::PromptHooks { id, turn, outcome });
         });
         self.tools.retain(|task| !task.is_finished());
         self.tools.push(handle);

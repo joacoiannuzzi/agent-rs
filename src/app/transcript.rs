@@ -60,8 +60,7 @@ impl AgentApp {
         chat.conversation.start_reply();
         self.persist(&id);
         self.hint.clear();
-        self.streaming = Some(id.clone());
-        self.rounds = 0;
+        self.begin_turn(&id);
         self.request_round(&id);
     }
 
