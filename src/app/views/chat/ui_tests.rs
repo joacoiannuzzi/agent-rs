@@ -1,0 +1,304 @@
+//! Exercises transcript rendering and the actions emitted by its controls.
+
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+
+use super::*;
+use crate::attachment::{Attachment, AttachmentContent};
+use crate::conversation::{Part, ToolState};
+
+#[derive(Default)]
+struct Fixture {
+    conversation: Conversation,
+    transcript: TranscriptState,
+    cache: CommonMarkCache,
+    actions: Vec<Action>,
+}
+
+impl Fixture {
+    fn harness(self) -> Harness<'static, Self> {
+        let mut harness = Harness::builder()
+            .with_size(vec2(800.0, 800.0))
+            .with_context_setup(theme::apply)
+            .build_ui_state(
+                |ui, fixture: &mut Self| {
+                    fixture.actions.extend(show(
+                        ui,
+                        Some("chat"),
+                        &fixture.conversation,
+                        &mut fixture.cache,
+                        &mut fixture.transcript,
+                    ));
+                },
+                self,
+            );
+        harness.run_ok();
+        harness
+    }
+}
+
+#[test]
+fn empty_transcript_suggestions_prefill_the_composer() {
+    let mut harness = Fixture::default().harness();
+    harness.get_by_label("What can I help with?");
+    harness.get_by_label("Explain a concept").click();
+    harness.run_ok();
+    assert!(matches!(
+        harness.state().actions.as_slice(),
+        [Action::Prefill(text)] if text == SUGGESTIONS[0].1
+    ));
+}
+
+#[test]
+fn failed_reply_renders_both_messages_and_routes_retry() {
+    let mut fixture = Fixture::default();
+    fixture.conversation.push_user("Please explain this".into());
+    fixture.conversation.start_reply();
+    fixture
+        .conversation
+        .streaming_reply()
+        .unwrap()
+        .push_text("Partial reply");
+    fixture
+        .conversation
+        .finish_reply(Status::Failed("Connection lost".into()));
+    let mut harness = fixture.harness();
+    harness.get_by_label("Please explain this");
+    harness.get_by_label("Partial reply");
+    harness.get_by_label("Connection lost");
+    harness.get_by_label("Retry").click();
+    harness.run_ok();
+    assert!(matches!(
+        harness.state().actions.as_slice(),
+        [Action::Regenerate(1)]
+    ));
+}
+
+#[test]
+fn inline_edit_sends_or_cancels_without_changing_the_original_message() {
+    for send in [true, false] {
+        let mut fixture = Fixture::default();
+        fixture.conversation.push_user("Original message".into());
+        let mut harness = fixture.harness();
+        harness.state_mut().transcript.edit = Some(Edit {
+            index: 0,
+            text: "Revised message".into(),
+            focus: true,
+        });
+        harness.run_ok();
+        harness
+            .get_by_label(if send { "Send" } else { "Cancel" })
+            .click();
+        harness.run_ok();
+        assert!(harness.state().transcript.edit.is_none());
+        assert_eq!(
+            harness.state().conversation.messages()[0].text(),
+            "Original message"
+        );
+        if send {
+            assert!(matches!(
+                harness.state().actions.as_slice(),
+                [Action::EditMessage { index: 0, text }] if text == "Revised message"
+            ));
+        } else {
+            assert!(harness.state().actions.is_empty());
+            harness.get_by_label("Original message");
+        }
+    }
+}
+
+#[test]
+fn blank_inline_edit_cannot_be_sent() {
+    let mut fixture = Fixture::default();
+    fixture.conversation.push_user("Original message".into());
+    let mut harness = fixture.harness();
+    harness.state_mut().transcript.edit = Some(Edit {
+        index: 0,
+        text: "   ".into(),
+        focus: true,
+    });
+    harness.run_ok();
+    harness
+        .get_by_role(egui::accesskit::Role::MultilineTextInput)
+        .focus();
+    harness.run_ok();
+    harness.key_press(Key::Enter);
+    harness.run_ok();
+    assert!(harness.state().actions.is_empty());
+    assert!(harness.state().transcript.edit.is_some());
+    harness.get_by_label("Cancel").click();
+    harness.run_ok();
+    assert!(harness.state().transcript.edit.is_none());
+    assert!(harness.state().actions.is_empty());
+}
+
+#[test]
+fn editing_a_skill_message_exposes_the_command_for_removal_or_replacement() {
+    let mut c = Conversation::default();
+    c.push_user_with(
+        "question".into(),
+        vec![Attachment {
+            name: "review".into(),
+            path: None,
+            content: AttachmentContent::Skill("instructions".into()),
+        }],
+    );
+    assert_eq!(Edit::new(0, &c.messages()[0]).text, "/review question");
+}
+
+#[test]
+fn inline_editor_sends_an_image_without_text_but_not_an_empty_message() {
+    for image in [true, false] {
+        let mut fixture = Fixture::default();
+        let files = if image {
+            vec![Attachment {
+                name: "pasted.png".into(),
+                path: None,
+                content: AttachmentContent::Image {
+                    mime: "image/png".into(),
+                    data: "aW1hZ2U=".into(),
+                },
+            }]
+        } else {
+            Vec::new()
+        };
+        fixture.conversation.push_user_with("".into(), files);
+        let mut harness = fixture.harness();
+        let edit = Edit::new(0, &harness.state().conversation.messages()[0]);
+        harness.state_mut().transcript.edit = Some(edit);
+        harness.run_ok();
+        harness.get_by_label("Send").click();
+        harness.run_ok();
+        assert_eq!(harness.state().actions.len(), usize::from(image));
+        if image {
+            assert!(matches!(
+                harness.state().actions.as_slice(),
+                [Action::EditMessage { index: 0, text }] if text.is_empty()
+            ));
+        }
+    }
+}
+
+#[test]
+fn pending_tool_cards_route_approval_and_denial() {
+    for (kind, button) in [
+        (ToolKind::Shell, "Run"),
+        (ToolKind::Shell, "Deny"),
+        (ToolKind::Shell, "Always allow"),
+        (ToolKind::Patch, "Apply"),
+    ] {
+        let mut fixture = Fixture::default();
+        fixture.conversation.push_user("Make a change".into());
+        fixture.conversation.start_reply();
+        fixture
+            .conversation
+            .streaming_reply()
+            .unwrap()
+            .parts
+            .push(Part::Tool(ToolRun {
+                call_id: "call-1".into(),
+                name: if kind == ToolKind::Patch {
+                    "apply_patch"
+                } else {
+                    "exec_command"
+                }
+                .into(),
+                arguments: r#"{"cmd":"echo hello"}"#.into(),
+                kind,
+                custom: kind == ToolKind::Patch,
+                command: if kind == ToolKind::Patch {
+                    "*** Begin Patch\n*** Add File: hello.txt\n+hello\n*** End Patch"
+                } else {
+                    "echo hello"
+                }
+                .into(),
+                workdir: None,
+                state: ToolState::Pending,
+                output: String::new(),
+                exit_code: None,
+                result: None,
+                auto_approved: false,
+                auto_check: Default::default(),
+                task: None,
+                image: None,
+            }));
+        let mut harness = fixture.harness();
+        harness.get_by_label("Needs approval");
+        if kind == ToolKind::Patch {
+            harness.get_by_label("Diff");
+            assert!(harness.query_by_label("Always allow").is_none());
+        } else {
+            harness.get_by_label("$ echo hello");
+        }
+        if button == "Always allow" {
+            harness.get_by_label(button).click();
+        } else {
+            harness.get_by_label_contains(button).click();
+        }
+        harness.run_ok();
+        match (button, harness.state().actions.as_slice()) {
+            ("Run" | "Apply", [Action::ApproveTool(id)])
+            | ("Deny", [Action::DenyTool(id)])
+            | ("Always allow", [Action::AlwaysAllowTool(id)]) => assert_eq!(id, "call-1"),
+            _ => panic!("Tool card did not emit the expected action for {button}"),
+        }
+    }
+}
+
+/// A reply that paused at the round limit offers Continue while it is the
+/// chat's last message.
+#[test]
+fn a_paused_reply_offers_continue() {
+    let paused = || {
+        let mut conversation = Conversation::default();
+        conversation.push_user("go".into());
+        conversation.start_reply();
+        conversation.finish_reply(Status::RoundLimit(50));
+        conversation
+    };
+    for last in [true, false] {
+        let mut harness = Harness::builder()
+            .with_size(vec2(500.0, 300.0))
+            .with_context_setup(theme::apply)
+            .build_ui_state(
+                move |ui, (conversation, actions): &mut (Conversation, Vec<Action>)| {
+                    let ctx = MessageCtx {
+                        chat_id: Some("chat"),
+                        index: 1,
+                        last,
+                        busy: false,
+                        query: None,
+                        matched: false,
+                        current: false,
+                        reconnecting: None,
+                    };
+                    let mut cache = CommonMarkCache::default();
+                    let message = &conversation.messages()[1];
+                    actions.extend(assistant::parts(
+                        ui,
+                        message,
+                        &ctx,
+                        &mut cache,
+                        &Default::default(),
+                    ));
+                },
+                (paused(), Vec::new()),
+            );
+        harness.run_ok();
+        assert!(
+            harness
+                .query_by_label_contains("Paused after 50 rounds")
+                .is_some()
+        );
+        let button = harness.query_by_label("Continue");
+        assert_eq!(button.is_some(), last);
+        if let Some(button) = button {
+            button.click();
+            harness.run_ok();
+            assert!(matches!(
+                harness.state().1.as_slice(),
+                [Action::ContinueTurn]
+            ));
+        }
+    }
+}
