@@ -497,6 +497,32 @@ impl Conversation {
         reply.status = status;
     }
 
+    /// Brings a message the user sent mid-turn into the turn: the reply in
+    /// progress ends (its tool results stay, for the model to see), `news`
+    /// of background tasks and the user's message follow, and a new reply
+    /// starts. Returns whether a reply was in progress to steer.
+    pub fn steer(
+        &mut self,
+        news: Option<String>,
+        text: String,
+        attachments: Vec<Attachment>,
+        hook_context: Option<String>,
+    ) -> bool {
+        if self.streaming_reply().is_none() {
+            return false;
+        }
+        self.finish_reply(Status::Done);
+        if let Some(news) = news {
+            self.push_notice(news);
+        }
+        self.push_user_with(text, attachments);
+        if let Some(message) = self.messages.last_mut() {
+            message.hook_context = hook_context;
+        }
+        self.start_reply();
+        true
+    }
+
     /// Reopens the last reply if it paused at the round limit, so the turn
     /// can go on. A summary covering that reply is invalidated, so new items
     /// added to the reopened message reach the model. Returns whether it did.
@@ -1031,6 +1057,55 @@ mod tests {
         assert_eq!(
             c.messages()[0].items[0]["output"],
             crate::tools::ask::NOT_ANSWERED
+        );
+    }
+
+    #[test]
+    fn steering_ends_the_reply_and_puts_the_message_after_its_tool_results() {
+        let mut c = Conversation::default();
+        assert!(!c.steer(None, "late".into(), Vec::new(), None));
+        c.push_user("build it".into());
+        c.start_reply();
+        let reply = c.streaming_reply().unwrap();
+        reply
+            .items
+            .push(json!({"type": "function_call", "call_id": "call_1",
+                                "name": "exec_command", "arguments": "{}"}));
+        reply
+            .parts
+            .push(tool("call_1", ToolState::Finished, Some("ok")));
+        assert_eq!(reply.answer_tools(), 1);
+
+        let news = Some("<task-notification>done</task-notification>".to_owned());
+        assert!(c.steer(news, "use tabs".into(), Vec::new(), Some("ctx".into())));
+        let messages = c.messages();
+        assert_eq!(messages.len(), 5);
+        assert_eq!(messages[1].status, Status::Done);
+        assert!(messages[2].notice);
+        assert_eq!(messages[3].text(), "use tabs");
+        assert_eq!(messages[3].hook_context.as_deref(), Some("ctx"));
+        assert!(c.is_streaming());
+
+        let input = crate::codex::conversation_input(&c);
+        let kinds: Vec<&str> = input
+            .iter()
+            .map(|item| item["role"].as_str().or(item["type"].as_str()).unwrap())
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                "user",
+                "function_call",
+                "function_call_output",
+                "user",
+                "user"
+            ]
+        );
+        assert!(
+            input[4]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .starts_with("use tabs")
         );
     }
 

@@ -30,7 +30,8 @@ pub struct HooksState {
     pub(super) resend: Option<Resend>,
 }
 
-/// UserPromptSubmit hooks running for the message just sent.
+/// UserPromptSubmit hooks running for the message just sent, or for one
+/// about to steer the turn in progress.
 pub(super) struct PromptHooks {
     /// The backend task running them.
     pub(super) task: TaskId,
@@ -52,6 +53,9 @@ pub(super) enum PromptUndo {
         at: usize,
         edited: bool,
     },
+    /// The message was sent while the turn ran and isn't in the chat yet:
+    /// it goes back to the user and the turn goes on without it.
+    Steer(super::agent::Queued),
 }
 
 /// What an edit or regenerate leaves for the UserPromptSubmit hooks of the

@@ -72,6 +72,8 @@ pub struct AgentApp {
     saved_rules: crate::permissions::saved::SavedRules,
     /// Background commands and sub-agents started since launch.
     tasks: crate::tasks::Tasks,
+    /// Messages sent while their chat's turn runs, waiting to steer it.
+    steering: agent::SteerQueue,
     /// `task_output` calls waiting for a task to end.
     task_waits: Vec<agent::TaskWait>,
     /// Turns each chat started by itself for task news since the user last
@@ -145,6 +147,7 @@ impl AgentApp {
             saved_rules,
             shared_mode: Arc::new(RwLock::new(PermissionMode::Ask)),
             tasks: Default::default(),
+            steering: Default::default(),
             task_waits: Vec::new(),
             wakes: HashMap::new(),
             confirm_bypass: false,
@@ -347,6 +350,7 @@ impl AgentApp {
                     self.stop_turn();
                 }
                 self.stop_chat_tasks(&id);
+                self.steering.forget(&id);
                 if let Err(e) = self.chats.delete(&id) {
                     self.notice = Some(e);
                 }
@@ -372,6 +376,7 @@ impl AgentApp {
             }
             Action::Send(text) => self.send(text),
             Action::Stop => self.stop_turn(),
+            Action::Unqueue(index) => self.unqueue_message(index),
             Action::ApproveTool(call_id) => self.approve_tool(&call_id),
             Action::DenyTool(call_id) => self.deny_tool(&call_id),
             Action::AskBypassPermissions => self.confirm_bypass = true,
@@ -460,6 +465,10 @@ impl AgentApp {
         self.composer.focus = true;
         self.composer.history.reset();
         self.hint.clear();
+        // Messages left waiting when this chat's turn ended elsewhere.
+        if let Some(id) = self.current.clone() {
+            self.return_queued(&id);
+        }
     }
 
     fn persist(&mut self, id: &str) {
@@ -624,6 +633,7 @@ impl AgentApp {
                 let answering = self.waiting_question().is_some();
                 let props = views::composer::ComposerProps {
                     busy: self.is_current_streaming() && !answering,
+                    queued: self.steering.texts(self.current.as_deref()),
                     answering,
                     ready: self.current_model().is_some() && !self.persistence_busy(),
                     models: &self.models,

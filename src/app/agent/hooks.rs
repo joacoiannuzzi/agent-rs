@@ -8,6 +8,7 @@
 use std::path::Path;
 
 use crate::app::AgentApp;
+use crate::app::agent::Queued;
 use crate::app::composer_state::{PendingAttachment, Thumbnail};
 use crate::app::hooks::{PromptHooks, PromptUndo, Resend};
 use crate::attachment::{Attachment, AttachmentContent};
@@ -169,6 +170,13 @@ impl AgentApp {
         let Some(PromptHooks { undo, .. }) = self.hooks.prompt.take() else {
             return;
         };
+        if let PromptUndo::Steer(queued) = undo {
+            return match outcome {
+                // Delivering checks the turn still runs, or gives it back.
+                PromptOutcome::Continue(context) => self.deliver_steering(queued, context),
+                PromptOutcome::Block(reason) => self.give_back_steering(queued, reason),
+            };
+        }
         if self.streaming.as_deref() != Some(chat_id) {
             return; // Stopped meanwhile.
         }
@@ -188,6 +196,56 @@ impl AgentApp {
                 }
             }
             PromptOutcome::Block(reason) => self.take_back_message(chat_id, undo, reason),
+        }
+    }
+
+    /// Starts the UserPromptSubmit hooks for a message about to steer the
+    /// turn in `chat_id`; it joins the turn once they let it. Returns
+    /// whether any hooks run.
+    pub(super) fn start_steer_hooks(&mut self, chat_id: &str, queued: Queued) -> bool {
+        // Edits to hooks.json apply from the next message, as for any send.
+        self.hooks.refresh();
+        if self
+            .hooks
+            .config
+            .for_event(Event::UserPromptSubmit)
+            .is_empty()
+        {
+            return false;
+        }
+        let context = self.hook_context(chat_id);
+        let Some(turn) = self.turn.active().cloned() else {
+            return false;
+        };
+        let prompt = queued.text.clone();
+        let task = self
+            .backend
+            .run_prompt_hooks(turn, &self.hooks.config, context, prompt);
+        self.hooks.prompt = Some(PromptHooks {
+            task,
+            undo: PromptUndo::Steer(queued),
+        });
+        true
+    }
+
+    /// A hook blocked a message meant to steer the turn: it goes back in
+    /// the message box (or the alert, if that can't take it) with the
+    /// hook's reason, and the turn goes on as if it hadn't been sent.
+    fn give_back_steering(&mut self, queued: Queued, reason: String) {
+        let open = self.current.as_deref() == Some(queued.chat_id.as_str());
+        let mut message = reason;
+        if open {
+            self.composer
+                .restore_submission(queued.typed, queued.typed_files);
+        } else {
+            message = with_unsent(message, &queued.typed, &queued.typed_files);
+        }
+        self.settings_ui.alert = Some(crate::app::settings_ui::Alert {
+            title: "Message blocked by a hook".into(),
+            message,
+        });
+        if self.streaming.as_deref() == Some(queued.chat_id.as_str()) {
+            self.advance_turn();
         }
     }
 
@@ -240,6 +298,8 @@ impl AgentApp {
             title: "Message blocked by a hook".into(),
             message,
         });
+        // Messages sent while the hooks ran never reached the turn.
+        self.return_queued(chat_id);
     }
 
     /// Whether the turn waits on hooks before its next round.
@@ -251,7 +311,15 @@ impl AgentApp {
     /// and starts the Stop hooks, unless the user stopped it.
     pub(super) fn end_turn_hooks(&mut self, chat_id: &str, status: &Status) {
         self.hooks.post_running.clear();
-        self.hooks.prompt = None;
+        // A message still waiting on its hooks to steer the turn keeps
+        // waiting, unsent, with the others.
+        if let Some(PromptHooks {
+            undo: PromptUndo::Steer(queued),
+            ..
+        }) = self.hooks.prompt.take()
+        {
+            self.steering.push_front(queued);
+        }
         let reason = match status {
             Status::Done => "done",
             Status::Incomplete(_) => "incomplete",
@@ -358,6 +426,8 @@ fn take_back(conversation: &mut Conversation, undo: PromptUndo) -> Option<TakenB
                 remove_chat: false,
             })
         }
+        // Never in the chat, so there is nothing to take out of it.
+        PromptUndo::Steer(_) => None,
         PromptUndo::Drop | PromptUndo::Remove => {
             conversation.truncate(index?);
             Some(TakenBack {
