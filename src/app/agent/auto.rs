@@ -34,6 +34,8 @@ impl AgentApp {
                 CallKind::Tool,
                 self.input_for_review(&chat_id, &run.arguments),
             ),
+            // Mouse and keyboard actions go to the classifier as described.
+            ToolKind::Computer => (CallKind::Tool, run.arguments.clone()),
             ToolKind::Read | ToolKind::Plan | ToolKind::Ask | ToolKind::Agent | ToolKind::Task => {
                 return;
             }

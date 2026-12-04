@@ -29,6 +29,7 @@ use crate::hooks::{Event, HookConfig, HookContext, PromptOutcome};
 use crate::mcp::{McpEvent, McpManager};
 use crate::permissions::classifier;
 use crate::tasks::agent::{self as subagent, AgentJob, Update};
+use crate::tools::computer;
 use crate::tools::files::{FileCall, FileOutput};
 use crate::tools::patch;
 use crate::tools::shell::{ShellCall, ShellOutput};
@@ -341,6 +342,20 @@ impl Backend {
         let emit = ToolEmitter::new(self.emitter.clone(), operation);
         let handle = foreground::patch(self.rt.handle(), emit, self.effects.track(), move || {
             patch::apply(&patch_text, &dir)
+        });
+        self.tools.retain(|task| !task.is_finished());
+        self.tools.push(handle);
+    }
+
+    /// Runs a `computer` action and takes the screenshot after it; reports
+    /// like a file tool.
+    pub fn run_computer(&mut self, operation: Operation, action: computer::Action) {
+        let emit = ToolEmitter::new(self.emitter.clone(), operation);
+        let handle = self.rt.spawn(async move {
+            let output = tokio::task::spawn_blocking(move || action.run())
+                .await
+                .unwrap_or_else(|e| FileOutput::error(format!("The tool failed: {e}")));
+            emit.send(ToolEvent::FileFinished(output));
         });
         self.tools.retain(|task| !task.is_finished());
         self.tools.push(handle);

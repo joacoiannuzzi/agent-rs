@@ -26,6 +26,7 @@ use crate::mcp::McpOutput;
 use crate::permissions::PermissionMode;
 use crate::skills;
 use crate::tools;
+use crate::tools::computer;
 use crate::tools::files::{self, FileCall, FileOutput};
 use crate::tools::patch::{self, PatchOutput};
 use crate::tools::shell::{self, ShellCall, ShellOutput};
@@ -40,6 +41,8 @@ const DENIED_COMMAND: &str = "The user declined to run this command.";
 const DENIED_PATCH: &str = "The user declined to apply this patch.";
 const DENIED_MCP: &str = "The user declined to run this tool.";
 const DENIED_INPUT: &str = "The user declined to send this input.";
+const DENIED_COMPUTER: &str = "The user declined this computer action.";
+const COMPUTER_OFF: &str = "Computer use is off. The user can turn it on in Settings.";
 
 impl AgentApp {
     pub(super) fn send(&mut self, text: String) {
@@ -205,24 +208,31 @@ impl AgentApp {
     /// Decides whether a call waiting for approval runs now, is checked by
     /// Auto mode, or waits for the user.
     fn route_call(&mut self, call_id: &str) {
-        let Some((kind, name)) = self
+        let Some((kind, name, arguments)) = self
             .streaming_reply()
             .and_then(|reply| reply.tool_mut(call_id))
             .filter(|run| run.state == ToolState::Pending)
-            .map(|run| (run.kind, run.name.clone()))
+            .map(|run| (run.kind, run.name.clone(), run.arguments.clone()))
         else {
             return;
         };
         let mcp_read_only = kind == ToolKind::Mcp && self.backend.mcp().is_read_only(&name);
+        let only_looks = kind == ToolKind::Computer
+            && computer::Action::parse(&arguments).is_ok_and(|a| a.only_looks());
         match kind {
             // Reading never needs approval, nor do MCP tools that say they
             // only read. Sub-agents get their own calls checked, and
             // reading or stopping tasks changes nothing the model didn't start.
             ToolKind::Read | ToolKind::Agent | ToolKind::Task => self.run_tool(call_id, false),
             ToolKind::Mcp if mcp_read_only => self.run_tool(call_id, false),
+            // Screenshots and waits only look; computer use was turned on to allow them.
+            ToolKind::Computer if only_looks => self.run_tool(call_id, false),
             _ if self.permission_mode == PermissionMode::Bypass => self.run_tool(call_id, true),
             _ => {
-                if matches!(kind, ToolKind::Shell | ToolKind::Mcp | ToolKind::Input) {
+                if matches!(
+                    kind,
+                    ToolKind::Shell | ToolKind::Mcp | ToolKind::Input | ToolKind::Computer
+                ) {
                     self.run_allowed_tools();
                 }
                 if self.permission_mode == PermissionMode::Auto {
@@ -236,15 +246,26 @@ impl AgentApp {
         self.finish_stream(Status::Failed(error));
     }
 
+    /// Runs a waiting call. Approving a computer action approves the mouse and
+    /// keyboard for the rest of the chat: asking before every click makes the
+    /// tool unusable, and Stop ends it at any time.
     pub(super) fn approve_tool(&mut self, call_id: &str) {
-        self.run_tool(call_id, false);
+        let computer = self
+            .streaming_reply()
+            .and_then(|reply| reply.tool_mut(call_id))
+            .is_some_and(|run| run.kind == ToolKind::Computer);
+        if computer {
+            self.always_allow_tool(call_id);
+        } else {
+            self.run_tool(call_id, false);
+        }
     }
 
     /// Runs a waiting shell command, and from now on runs the same command in
     /// the same folder without asking, for the rest of the chat. An MCP tool is
-    /// allowed by name, whatever its arguments, and typing into an interactive
-    /// command is allowed for as long as it runs. Patches are never allowed
-    /// this way.
+    /// allowed by name, whatever its arguments, as is computer use; typing into
+    /// an interactive command is allowed for as long as it runs. Patches are
+    /// never allowed this way.
     pub(super) fn always_allow_tool(&mut self, call_id: &str) {
         let Some(id) = self.streaming.clone() else {
             return;
@@ -254,8 +275,10 @@ impl AgentApp {
             .streaming_reply()
             .and_then(|reply| reply.tool_mut(call_id))
             .filter(|run| {
-                matches!(run.kind, ToolKind::Shell | ToolKind::Mcp | ToolKind::Input)
-                    && run.state == ToolState::Pending
+                matches!(
+                    run.kind,
+                    ToolKind::Shell | ToolKind::Mcp | ToolKind::Input | ToolKind::Computer
+                ) && run.state == ToolState::Pending
             })
             .map(|run| {
                 let dir = command_dir(run, &dir);
@@ -273,7 +296,7 @@ impl AgentApp {
             self.allow_input(&id, &arguments);
         } else if let Some(chat) = self.chats.get_mut(&id) {
             match kind {
-                ToolKind::Mcp => chat.allow_tool(&name),
+                ToolKind::Mcp | ToolKind::Computer => chat.allow_tool(&name),
                 _ => chat.allow(&command, &command_dir),
             }
         }
@@ -283,8 +306,8 @@ impl AgentApp {
         self.run_allowed_tools();
     }
 
-    /// Runs the waiting shell commands and MCP tools that the chat always
-    /// allows or a saved rule covers.
+    /// Runs the waiting shell commands, MCP tools and computer actions that
+    /// the chat always allows or a saved rule covers.
     fn run_allowed_tools(&mut self) {
         self.run_saved_rule_tools();
         let Some(id) = self.streaming.clone() else {
@@ -297,8 +320,10 @@ impl AgentApp {
                 reply
                     .tools()
                     .filter(|run| {
-                        matches!(run.kind, ToolKind::Shell | ToolKind::Mcp | ToolKind::Input)
-                            && run.state == ToolState::Pending
+                        matches!(
+                            run.kind,
+                            ToolKind::Shell | ToolKind::Mcp | ToolKind::Input | ToolKind::Computer
+                        ) && run.state == ToolState::Pending
                     })
                     .cloned()
                     .collect()
@@ -310,7 +335,7 @@ impl AgentApp {
         let allowed: Vec<String> = waiting
             .into_iter()
             .filter(|run| match run.kind {
-                ToolKind::Mcp => chat.allows_tool(&run.name),
+                ToolKind::Mcp | ToolKind::Computer => chat.allows_tool(&run.name),
                 ToolKind::Input => self.input_allowed(&id, &run.arguments),
                 _ => chat.allows(&run.command, &command_dir(run, &dir)),
             })
@@ -394,6 +419,14 @@ impl AgentApp {
             ToolKind::Task | ToolKind::Input => {
                 self.run_task_tool(call_id, &run.name, &run.arguments)
             }
+            ToolKind::Computer if !self.settings.computer_use => {
+                self.on_file_tool_finished(call_id, FileOutput::error(COMPUTER_OFF.into()))
+            }
+            // Pending calls were checked when they arrived, so parsing succeeds.
+            ToolKind::Computer => match computer::Action::parse(&run.arguments) {
+                Ok(action) => self.backend.run_computer(operation, action),
+                Err(text) => self.on_file_tool_finished(call_id, FileOutput::error(text)),
+            },
             ToolKind::Mcp => {
                 let started = self
                     .backend
@@ -413,6 +446,7 @@ impl AgentApp {
                     ToolKind::Patch => DENIED_PATCH,
                     ToolKind::Mcp => DENIED_MCP,
                     ToolKind::Input => DENIED_INPUT,
+                    ToolKind::Computer => DENIED_COMPUTER,
                     _ => DENIED_COMMAND,
                 };
                 run.result = Some(reason.to_owned());
@@ -452,6 +486,20 @@ impl AgentApp {
     }
 
     pub(super) fn on_file_tool_finished(&mut self, call_id: &str, output: FileOutput) {
+        // A new screenshot replaces the oldest kept one before the turn goes on,
+        // so the context holds only the latest few.
+        let screenshot = output.image.is_some()
+            && self
+                .streaming_reply()
+                .and_then(|reply| reply.tool_mut(call_id))
+                .is_some_and(|run| run.kind == ToolKind::Computer);
+        if screenshot
+            && let Some(id) = self.streaming.clone()
+            && let Some(chat) = self.chats.get_mut(&id)
+        {
+            chat.conversation
+                .drop_older_images(computer::NAME, computer::KEEP_SCREENSHOTS - 1);
+        }
         self.finish_tool(call_id, |run| {
             run.exit_code = Some(if output.ok { 0 } else { 1 });
             run.result = Some(output.for_model());
@@ -578,7 +626,7 @@ impl AgentApp {
         conversation: &Conversation,
     ) -> Option<ChatRequest> {
         let model = self.current_model()?;
-        let mut tools = tools::specs(model.freeform_apply_patch);
+        let mut tools = tools::specs(model.freeform_apply_patch, self.settings.computer_use);
         task_tools::offer_models(&mut tools, self.models.list(), &model.slug);
         tools.extend(self.skill_tools());
         tools.extend(self.backend.mcp().specs());
@@ -661,6 +709,10 @@ approval; prefer them over shell commands for looking at files.\n{}\n{}",
             ui::GUIDANCE,
             task_tools::GUIDANCE,
         );
+        if self.settings.computer_use {
+            text.push('\n');
+            text.push_str(computer::GUIDANCE);
+        }
         if let Some(note) = chat_id.and_then(|id| self.tasks.environment_note(id)) {
             text.push('\n');
             text.push_str(&note);
@@ -751,6 +803,10 @@ fn prepare(
             let (kind, line) = ui::prepare(name, arguments)?;
             Ok((kind, line, None))
         }
+        (computer::NAME, false) => {
+            let action = computer::Action::parse(arguments)?;
+            Ok((ToolKind::Computer, action.describe(), None))
+        }
         (name, false) if task_tools::NAMES.contains(&name) => {
             let (kind, line) = task_tools::prepare(name, arguments)?;
             Ok((kind, line, None))
@@ -836,6 +892,22 @@ mod tests {
 
         let message = json!({"type": "message", "role": "assistant", "content": []});
         assert!(tool_run_from(&message).is_none());
+    }
+
+    #[test]
+    fn reads_computer_calls() {
+        let item = json!({"type": "function_call", "call_id": "k1", "name": "computer",
+                          "arguments": "{\"action\":\"click\",\"x\":4,\"y\":5}"});
+        let run = tool_run_from(&item).unwrap();
+        assert_eq!(
+            (run.kind, run.state, run.command.as_str()),
+            (ToolKind::Computer, ToolState::Pending, "Click at (4, 5)")
+        );
+        let bad = json!({"type": "function_call", "call_id": "k2", "name": "computer",
+                         "arguments": "{\"action\":\"click\"}"});
+        let run = tool_run_from(&bad).unwrap();
+        assert_eq!(run.state, ToolState::Invalid);
+        assert!(run.result.unwrap().contains("x and y"));
     }
 
     #[test]

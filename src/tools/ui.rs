@@ -58,7 +58,8 @@ pub fn open(run: &mut ToolRun) {
         | ToolKind::Mcp
         | ToolKind::Agent
         | ToolKind::Task
-        | ToolKind::Input => {}
+        | ToolKind::Input
+        | ToolKind::Computer => {}
     }
 }
 

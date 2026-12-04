@@ -20,6 +20,7 @@ pub(super) fn show(ui: &mut egui::Ui, run: &ToolRun, patch: Option<&changes::Pat
             ToolKind::Agent => "Agent",
             ToolKind::Task => "Task",
             ToolKind::Input => "Input",
+            ToolKind::Computer => "Computer",
         };
         ui.label(RichText::new(title).small().strong().color(muted));
         if let Some(dir) = &run.workdir {
@@ -99,7 +100,12 @@ fn state_badge(ui: &mut egui::Ui, run: &ToolRun, patch: Option<&changes::PatchSt
         ToolState::Finished
             if matches!(
                 run.kind,
-                ToolKind::Read | ToolKind::Mcp | ToolKind::Agent | ToolKind::Task | ToolKind::Input
+                ToolKind::Read
+                    | ToolKind::Mcp
+                    | ToolKind::Agent
+                    | ToolKind::Task
+                    | ToolKind::Input
+                    | ToolKind::Computer
             ) =>
         {
             match run.exit_code {

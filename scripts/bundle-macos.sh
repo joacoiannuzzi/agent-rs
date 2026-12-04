@@ -3,6 +3,8 @@
 # (arm64 and x86_64) release binary.
 # Usage: scripts/bundle-macos.sh [--native]
 #   --native  builds for this Mac's architecture only, which is quicker.
+# AGENT_RS_SIGN_IDENTITY, when set, names the identity to sign with instead
+# of an ad-hoc signature.
 set -eu
 
 cd "$(dirname "$0")/.."
@@ -83,6 +85,10 @@ EOF
 plutil -lint "$app/Contents/Info.plist" >/dev/null
 # An ad-hoc signature seals the bundle so an unsigned download isn't reported
 # as damaged; the release workflow signs it again with a real identity.
-codesign --force --sign - "$app"
+# macOS ties privacy permissions (Accessibility, Screen Recording) to the
+# signature, and an ad-hoc one changes with every build: set
+# AGENT_RS_SIGN_IDENTITY to a code signing identity (see
+# `security find-identity -v -p codesigning`) to keep them across rebuilds.
+codesign --force --sign "${AGENT_RS_SIGN_IDENTITY:--}" "$app"
 
 printf '\n==> Built %s (%s)\n' "$app" "$(lipo -archs "$app/Contents/MacOS/$name")"

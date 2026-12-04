@@ -233,6 +233,8 @@ fn pending_tool_cards_route_approval_and_denial() {
         (ToolKind::Shell, "Deny"),
         (ToolKind::Shell, "Always allow"),
         (ToolKind::Patch, "Apply"),
+        // Allow covers the rest of the chat, so there is no separate Always allow.
+        (ToolKind::Computer, "Allow"),
     ] {
         let mut fixture = Fixture::default();
         fixture.conversation.push_user("Make a change".into());
@@ -274,8 +276,11 @@ fn pending_tool_cards_route_approval_and_denial() {
         if kind == ToolKind::Patch {
             harness.get_by_label("Diff");
             assert!(harness.query_by_label("Always allow").is_none());
-        } else {
+        } else if kind == ToolKind::Shell {
             harness.get_by_label("$ echo hello");
+        }
+        if kind == ToolKind::Computer {
+            assert!(harness.query_by_label("Always allow").is_none());
         }
         if button == "Always allow" {
             harness.get_by_label(button).click();
@@ -284,7 +289,7 @@ fn pending_tool_cards_route_approval_and_denial() {
         }
         harness.run_ok();
         match (button, harness.state().actions.as_slice()) {
-            ("Run" | "Apply", [Action::ApproveTool(id)])
+            ("Run" | "Apply" | "Allow", [Action::ApproveTool(id)])
             | ("Deny", [Action::DenyTool(id)])
             | ("Always allow", [Action::AlwaysAllowTool(id)]) => assert_eq!(id, "call-1"),
             _ => panic!("Tool card did not emit the expected action for {button}"),

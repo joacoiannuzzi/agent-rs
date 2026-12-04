@@ -2,6 +2,7 @@
 
 pub mod ask;
 pub mod call;
+pub mod computer;
 pub mod files;
 pub mod image;
 pub mod patch;
@@ -15,8 +16,9 @@ pub mod ui;
 use serde_json::{Value, json};
 
 /// Tool definitions sent with every chat request. `freeform` sends
-/// `apply_patch` as a custom tool (raw patch text) instead of a function.
-pub fn specs(freeform: bool) -> Vec<Value> {
+/// `apply_patch` as a custom tool (raw patch text) instead of a function;
+/// `computer` adds the `computer` tool, when computer use is on.
+pub fn specs(freeform: bool, computer: bool) -> Vec<Value> {
     let apply_patch = if freeform {
         patch::freeform_spec()
     } else {
@@ -27,6 +29,9 @@ pub fn specs(freeform: bool) -> Vec<Value> {
     specs.push(web_search_spec());
     specs.extend(ui::specs());
     specs.extend(tasks::specs());
+    if computer {
+        specs.push(computer::spec());
+    }
     specs
 }
 

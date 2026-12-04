@@ -73,6 +73,9 @@ pub enum ToolKind {
     /// Types into an interactive command (`write_stdin`); `command` shows the
     /// task and the keys.
     Input,
+    /// Looks at the screen or uses the mouse and keyboard (`computer`);
+    /// `command` says what it does.
+    Computer,
 }
 
 /// One tool call the model made, and what came of it.
@@ -386,6 +389,29 @@ impl Conversation {
         self.compaction.as_ref()
     }
 
+    /// Keeps the images of the latest `keep` calls to the tool `name` and drops
+    /// the older ones, so they are no longer sent or saved. Returns how many
+    /// were dropped.
+    pub fn drop_older_images(&mut self, name: &str, keep: usize) -> usize {
+        let mut kept = 0;
+        let mut dropped = 0;
+        let runs = self.messages.iter_mut().rev().flat_map(|m| {
+            m.parts.iter_mut().rev().filter_map(|p| match p {
+                Part::Tool(run) if run.name == name && run.image.is_some() => Some(run),
+                _ => None,
+            })
+        });
+        for run in runs {
+            if kept < keep {
+                kept += 1;
+            } else {
+                run.image = None;
+                dropped += 1;
+            }
+        }
+        dropped
+    }
+
     /// Replaces the first `upto` messages with `summary` in the model's context.
     pub fn compact(&mut self, summary: String, upto: usize) {
         let upto = upto.min(self.messages.len());
@@ -587,6 +613,60 @@ mod tests {
             task: None,
             image: None,
         })
+    }
+
+    #[test]
+    fn drops_all_but_the_latest_images_of_a_tool() {
+        let shot = || {
+            Box::new(Attachment {
+                name: "screenshot.jpg".into(),
+                path: None,
+                content: crate::attachment::AttachmentContent::Image {
+                    mime: "image/jpeg".into(),
+                    data: "AAAA".into(),
+                },
+            })
+        };
+        let run = |id: &str, name: &str| match tool(id, ToolState::Finished, Some("ok")) {
+            Part::Tool(mut run) => {
+                run.name = name.into();
+                run.image = Some(shot());
+                Part::Tool(run)
+            }
+            _ => unreachable!(),
+        };
+        let mut c = Conversation::default();
+        for turn in 0..2 {
+            c.push_user("go".into());
+            c.start_reply();
+            let reply = c.streaming_reply().unwrap();
+            for i in 0..2 {
+                reply.parts.push(run(&format!("c{turn}{i}"), "computer"));
+            }
+            reply.parts.push(run(&format!("v{turn}"), "view_image"));
+            c.finish_reply(Status::Done);
+        }
+        assert_eq!(c.drop_older_images("computer", 3), 1);
+        let images: Vec<(String, bool)> = c
+            .messages()
+            .iter()
+            .flat_map(|m| m.tools())
+            .map(|run| (run.call_id.clone(), run.image.is_some()))
+            .collect();
+        assert_eq!(
+            images,
+            [
+                ("c00", false),
+                ("c01", true),
+                ("v0", true),
+                ("c10", true),
+                ("c11", true),
+                ("v1", true)
+            ]
+            .map(|(id, kept)| (id.to_owned(), kept))
+        );
+        assert_eq!(c.drop_older_images("computer", 0), 3);
+        assert_eq!(c.drop_older_images("computer", 0), 0);
     }
 
     #[test]

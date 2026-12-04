@@ -37,6 +37,9 @@ pub struct Settings {
     /// (~/.zshrc, ~/.bashrc) set up, captured once per run; off runs them in
     /// a login shell, which skips those files.
     pub load_shell_startup: bool,
+    /// Offer the model the `computer` tool: screenshots of the screen, and the
+    /// mouse and keyboard.
+    pub computer_use: bool,
 }
 
 impl Default for Settings {
@@ -56,6 +59,7 @@ impl Default for Settings {
             classifier_model: None,
             project_instructions: true,
             load_shell_startup: true,
+            computer_use: false,
         }
     }
 }
@@ -92,6 +96,13 @@ mod tests {
         assert!(old.load_shell_startup);
         let off: Settings = serde_json::from_str(r#"{"load_shell_startup":false}"#).unwrap();
         assert!(!off.load_shell_startup);
+    }
+
+    #[test]
+    fn computer_use_starts_off() {
+        assert!(!Settings::default().computer_use);
+        let old: Settings = serde_json::from_str("{}").unwrap();
+        assert!(!old.computer_use);
     }
 
     #[test]

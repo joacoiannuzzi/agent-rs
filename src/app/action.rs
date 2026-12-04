@@ -167,4 +167,7 @@ pub enum Action {
     SetShellStartup(bool),
     /// Read the shell's startup files again.
     RefreshShellSnapshot,
+    // Computer use
+    /// Offer the model the `computer` tool, or not.
+    SetComputerUse(bool),
 }

@@ -428,6 +428,7 @@ impl AgentApp {
             Action::RefreshSkills => self.refresh_skills(),
             Action::SetProjectInstructions(on) => self.set_project_instructions(on),
             Action::SetShellStartup(on) => self.set_shell_startup(on),
+            Action::SetComputerUse(on) => self.settings.computer_use = on,
             Action::RefreshShellSnapshot => self.backend.refresh_shell_snapshot(),
             Action::SetSkillEnabled(name, on) => self.set_skill_enabled(name, on),
         }

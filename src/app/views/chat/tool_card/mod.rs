@@ -72,9 +72,23 @@ pub(super) fn show(
                 ToolState::Pending => {
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
-                        let label = if is_patch { "Apply" } else { "Run" };
+                        let computer = run.kind == ToolKind::Computer;
+                        let label = match () {
+                            _ if is_patch => "Apply",
+                            _ if computer => "Allow",
+                            _ => "Run",
+                        };
                         let hint = shortcuts.then(workspace::approve_hint);
-                        if ui.add(approve_button(ui, label, hint)).clicked() {
+                        let approve = ui.add(approve_button(ui, label, hint));
+                        let approve = if computer {
+                            approve.on_hover_text(
+                                "Do it now, and let the agent use the mouse and keyboard \
+                                 without asking for the rest of this chat. Stop ends it.",
+                            )
+                        } else {
+                            approve
+                        };
+                        if approve.clicked() {
                             action = Some(Action::ApproveTool(run.call_id.clone()));
                         }
                         let deny = if shortcuts {
@@ -100,7 +114,9 @@ pub(super) fn show(
                                 "Send it now, and let the agent type anything into this \
                                  command without asking while it runs.",
                             ),
-                            ToolKind::Patch
+                            // Allow already covers the rest of the chat.
+                            ToolKind::Computer
+                            | ToolKind::Patch
                             | ToolKind::Read
                             | ToolKind::Plan
                             | ToolKind::Ask

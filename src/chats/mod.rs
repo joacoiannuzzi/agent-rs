@@ -152,7 +152,9 @@ impl Chat {
                             ToolKind::Ask => format!("> Asked: {}", run.command),
                             ToolKind::Mcp => format!("> {} `{}`", run.command, run.arguments),
                             ToolKind::Agent => format!("> Sub-agent: {}", run.command),
-                            ToolKind::Task | ToolKind::Input => format!("> {}", run.command),
+                            ToolKind::Task | ToolKind::Input | ToolKind::Computer => {
+                                format!("> {}", run.command)
+                            }
                         };
                         out.push_str(&block);
                         out.push_str("\n\n");

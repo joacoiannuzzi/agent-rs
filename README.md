@@ -4,7 +4,8 @@ A desktop chat app for AI agents, written in Rust with [egui](https://github.com
 It signs in with your ChatGPT account (the same OAuth login the Codex CLI uses) and chats
 through the ChatGPT Codex backend. The model can run shell commands and edit files with
 patches (Codex's `apply_patch` format), which you approve one by one, read files, look at
-images, list directories, search file contents, and search the web. Type `/` in the
+images, list directories, search file contents, and search the web. With computer use
+turned on in Settings, it can also see your screen and use the mouse and keyboard. Type `/` in the
 message box to invoke a skill, or `@` to mention a file in the chat's folder: mentioned
 files are attached to the message, up to 20 files and 25 MB. Paths with spaces can't be
 mentioned, and in an answer to a question the model asked, a mention stays plain text.
@@ -73,7 +74,11 @@ scripts/bundle-macos.sh --native  # this Mac's architecture only, quicker
 ```
 
 The universal build needs both Rust targets:
-`rustup target add aarch64-apple-darwin x86_64-apple-darwin`.
+`rustup target add aarch64-apple-darwin x86_64-apple-darwin`. The bundle gets an ad-hoc
+signature, which changes with every build, so macOS forgets permissions such as
+Accessibility and Screen Recording after a rebuild. To keep them, sign with an identity
+from your keychain (`security find-identity -v -p codesigning` lists them):
+`AGENT_RS_SIGN_IDENTITY="Apple Development: …" scripts/bundle-macos.sh --native`.
 
 The app icon is drawn in `assets/icon.svg`. After changing it, run
 `scripts/make-icon.sh` (it needs `rsvg-convert`, from `brew install librsvg`) to render
@@ -162,6 +167,10 @@ src/
     plan.rs          update_plan: the model's task checklist
     ask.rs           ask_user: a question with options to pick from
     ui.rs            tools the app answers itself (plan, ask): no approval
+    computer/        computer use (mod.rs: the computer tool, its actions and screenshot
+                     scaling; screen.rs: capturing the main display; input.rs: mouse
+                     and keyboard through enigo; focus.rs: giving the screen back to
+                     the app in use after an approval, on macOS)
     terminal.rs      exec_command with tty: commands in a pseudo-terminal, plain-text output
     tasks.rs         spawn_agent, task_output, stop_task, write_stdin: background work
   checkpoints/
@@ -622,6 +631,38 @@ and its card in the chat shows a thumbnail (click it for the full size). The ima
 saved with the chat and sent again with each round, like an attached one, until
 compacting replaces the message that holds it; the summary keeps only the call's text.
 
+## Computer use
+
+Off by default. Turn on **Computer use** in Settings to offer the model a `computer` tool
+for desktop apps no other tool reaches. Its actions are `screenshot`, `click`,
+`double_click`, `move`, `drag`, `scroll`, `type`, `key` (a shortcut such as `cmd`+`c`)
+and `wait`. Every call ends with a fresh screenshot of the main display, scaled to fit
+1280 pixels on its longer side and sent as a JPEG; the coordinates the model sends are
+pixels in that screenshot, mapped back to the display before the mouse moves. A move
+waits until the system reports the pointer at its target and rests there briefly, so
+clicks land where aimed and hover-only targets (the Dock, Stage Manager) react; drags
+move in steps. Approving an action clicks agent-rs, which brings it to the front, so on
+macOS the app that was in front after the previous action is brought back before the
+action runs, and typing is refused while agent-rs itself is in front. Passing panels
+such as Spotlight still close when you approve.
+
+Taking a screenshot or waiting runs without asking, since turning computer use on is
+what allows the screen to be sent to the model. Clicks, typing and the rest are asked
+about once per chat: in Ask mode the first one waits for **Allow**, which lets the chat
+use the mouse and keyboard without asking from then on (Stop ends a reply at any time);
+Auto mode sends them to the classifier, and Bypass runs them. Only the latest 3 screenshots are kept in a
+chat: older ones are dropped from the context and from the saved chat, keeping the
+call's text. Sub-agents don't get the tool.
+
+Screenshots use [xcap](https://github.com/nashaofu/xcap) on macOS and Windows, and the
+X11 root window (through x11rb) on Linux, which needs an X11 session; under Wayland only
+XWayland apps show up. Input goes through [enigo](https://github.com/enigo-rs/enigo). On
+macOS, agent-rs needs **Screen Recording** and **Accessibility** access in System Settings
+→ Privacy & Security: the first screenshot asks for Screen Recording (agent-rs has to be
+opened again after granting it), and the first click or key press asks for
+Accessibility; screenshots alone don't need it. Only the main display is used, and the
+agent-rs window shows up in screenshots like any other.
+
 ## Skills
 
 Skills are folders with a `SKILL.md` (YAML frontmatter with a `name` and `description`,
@@ -693,7 +734,7 @@ message** in Settings → Chats.
 ## Settings
 
 **Settings** (⌘, / Ctrl+, or the account menu) has the theme, text size (80% to 150%; also
-⌘= / ⌘- / ⌘0), the model and reasoning effort, next-message suggestions, the Auto mode model, notifications, a list of keyboard shortcuts,
+⌘= / ⌘- / ⌘0), the model and reasoning effort, next-message suggestions, computer use, the Auto mode model, notifications, a list of keyboard shortcuts,
 and where chats are saved. With notifications on, a reply that finishes or a command that
 needs approval while the window is in the background shows a system notification and asks
 for attention in the Dock or taskbar.

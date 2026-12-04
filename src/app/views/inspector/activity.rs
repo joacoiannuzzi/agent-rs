@@ -414,6 +414,7 @@ fn tool_icon(kind: ToolKind) -> Icon {
         ToolKind::Mcp => Icon::Plug,
         ToolKind::Agent => Icon::Bot,
         ToolKind::Task => Icon::Pulse,
+        ToolKind::Computer => Icon::Monitor,
     }
 }
 
@@ -447,6 +448,7 @@ fn tool_title(kind: ToolKind) -> &'static str {
         ToolKind::Agent => "Agent",
         ToolKind::Task => "Task",
         ToolKind::Input => "Input",
+        ToolKind::Computer => "Computer",
     }
 }
 
@@ -517,6 +519,7 @@ fn tool_state(run: &ToolRun) -> (String, Tone) {
                     | ToolKind::Input
                     | ToolKind::Plan
                     | ToolKind::Ask
+                    | ToolKind::Computer
             ) =>
         {
             match run.exit_code {

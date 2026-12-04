@@ -300,6 +300,9 @@ fn chats(ui: &mut egui::Ui, props: &SettingsProps<'_>, actions: &mut Vec<Action>
         ui.add_space(14.0);
     }
 
+    computer_use(ui, props, actions);
+    ui.add_space(14.0);
+
     auto_mode::show(ui, props, actions);
     ui.add_space(14.0);
 
@@ -314,6 +317,36 @@ fn chats(ui: &mut egui::Ui, props: &SettingsProps<'_>, actions: &mut Vec<Action>
         ui,
         "Imports a chat exported as JSON. To export a chat, open its menu \
          (right-click it in the sidebar) and choose Export.",
+    );
+}
+
+/// Letting the model see the screen and use the mouse and keyboard.
+fn computer_use(ui: &mut egui::Ui, props: &SettingsProps<'_>, actions: &mut Vec<Action>) {
+    heading(ui, "Computer use");
+    let mut on = props.settings.computer_use;
+    if ui
+        .checkbox(
+            &mut on,
+            "Let the agent see the screen and use the mouse and keyboard",
+        )
+        .changed()
+    {
+        actions.push(Action::SetComputerUse(on));
+    }
+    let permissions = if cfg!(target_os = "macos") {
+        " macOS asks once for Screen Recording and Accessibility access for agent-rs."
+    } else if cfg!(target_os = "linux") {
+        " On Linux it needs an X11 session; under Wayland only X11 apps can be seen."
+    } else {
+        ""
+    };
+    hint(
+        ui,
+        &format!(
+            "Offers the model a computer tool for desktop apps. Screenshots of the main \
+             display are sent to the model and run without asking; clicks, typing and key \
+             presses follow the permission mode.{permissions}"
+        ),
     );
 }
 

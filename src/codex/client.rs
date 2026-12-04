@@ -614,7 +614,7 @@ data: {\"type\":\"response.completed\",\"response\":{}}\n\n";
                     model: "gpt-test".into(),
                     effort: Some("low".into()),
                     input: vec![message_item("user", "hi")],
-                    tools: crate::tools::specs(true),
+                    tools: crate::tools::specs(true, false),
                     parallel_tool_calls: true,
                     environment: "Environment: test".into(),
                 },

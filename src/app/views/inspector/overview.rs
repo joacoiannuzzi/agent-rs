@@ -478,6 +478,7 @@ struct ToolStats {
     tasks: usize,
     plans: usize,
     questions: usize,
+    computer: usize,
     /// Calls that ran and failed, or were malformed.
     failed: usize,
     denied: usize,
@@ -509,6 +510,7 @@ impl ToolStats {
                     ToolKind::Task | ToolKind::Input => &mut stats.tasks,
                     ToolKind::Plan => &mut stats.plans,
                     ToolKind::Ask => &mut stats.questions,
+                    ToolKind::Computer => &mut stats.computer,
                 } += 1;
                 let ok = run.exit_code == Some(0);
                 match run.state {
@@ -561,6 +563,7 @@ impl ToolStats {
             ("Task checks", self.tasks),
             ("Plan updates", self.plans),
             ("Questions", self.questions),
+            ("Computer actions", self.computer),
         ]
         .into_iter()
         .filter(|(_, count)| *count > 0)
