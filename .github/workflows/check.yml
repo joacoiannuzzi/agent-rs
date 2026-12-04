@@ -18,7 +18,7 @@ jobs:
         os: [macos-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # macOS needs no extra system libraries. On Linux these are the packages
       # eframe's README and egui's own CI install. Wayland, X11, xkbcommon and
       # fontconfig are loaded at run time (dlopen), rfd's default backend is
@@ -41,7 +41,7 @@ jobs:
     name: clippy, test (windows-latest)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
