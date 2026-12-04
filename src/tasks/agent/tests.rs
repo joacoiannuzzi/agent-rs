@@ -501,6 +501,38 @@ async fn reports_what_it_got_done_at_the_round_limit() {
 }
 
 #[tokio::test]
+async fn an_incomplete_wrap_up_is_not_a_successful_report() {
+    let dir = crate::checkpoints::tests::temp_dir("incomplete-wrap-up");
+    let partial = sse(&[json!({"type": "message", "role": "assistant",
+        "content": [{"type": "output_text", "text": "Partial report."}]})])
+        .replace(
+            r#"{"type":"response.completed","response":{}}"#,
+            r#"{"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"}}}"#,
+        );
+    let (base, mut requests) = serve(vec![
+        sse(&[
+            json!({"type": "function_call", "call_id": "c1", "name": "list_dir",
+            "arguments": "{\"path\":\".\"}"}),
+        ]),
+        partial,
+    ])
+    .await;
+    let http = reqwest::Client::new();
+    let auth =
+        crate::auth::AuthStore::in_memory(http.clone(), crate::auth::tokens_for_tests("acct"));
+    let client = CodexClient::with_base_url(http, auth, &base);
+    let mut job = job(PermissionMode::Ask);
+    job.workdir = dir.clone();
+    job.max_rounds = 1;
+    let error = run(&client, job, |_| {}).await.unwrap_err();
+    assert!(error.contains("report was cut short"), "{error}");
+    assert!(error.contains("max output tokens"), "{error}");
+    requests.recv().await.unwrap();
+    requests.recv().await.unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
 async fn reports_the_files_its_patches_change() {
     let dir = crate::checkpoints::tests::temp_dir("subagent-patch");
     std::fs::write(dir.join("a.txt"), "one\n").unwrap();

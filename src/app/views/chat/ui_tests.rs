@@ -149,7 +149,7 @@ fn editing_a_skill_message_exposes_the_command_for_removal_or_replacement() {
 #[test]
 fn inline_editor_sends_an_image_without_text_but_not_an_empty_message() {
     for image in [true, false] {
-        let mut fixture = Fixture::default();
+        let mut conversation = Conversation::default();
         let files = if image {
             vec![Attachment {
                 name: "pasted.png".into(),
@@ -162,20 +162,36 @@ fn inline_editor_sends_an_image_without_text_but_not_an_empty_message() {
         } else {
             Vec::new()
         };
-        fixture.conversation.push_user_with("".into(), files);
-        let mut harness = fixture.harness();
-        let edit = Edit::new(0, &harness.state().conversation.messages()[0]);
-        harness.state_mut().transcript.edit = Some(edit);
+        conversation.push_user_with("".into(), files);
+        let edit = Edit::new(0, &conversation.messages()[0]);
+        let mut harness = Harness::builder()
+            .with_size(vec2(500.0, 300.0))
+            .with_context_setup(theme::apply)
+            .build_ui_state(
+                |ui, (conversation, edit, sent): &mut (Conversation, Edit, Vec<String>)| {
+                    let ctx = MessageCtx {
+                        chat_id: Some("chat"),
+                        index: 0,
+                        last: true,
+                        busy: false,
+                        query: None,
+                        matched: false,
+                        current: false,
+                        reconnecting: None,
+                    };
+                    if let Some(editor::EditOutcome::Send(text)) =
+                        editor::edit_box(ui, edit, &ctx, &conversation.messages()[0])
+                    {
+                        sent.push(text);
+                    }
+                },
+                (conversation, edit, Vec::new()),
+            );
         harness.run_ok();
         harness.get_by_label("Send").click();
         harness.run_ok();
-        assert_eq!(harness.state().actions.len(), usize::from(image));
-        if image {
-            assert!(matches!(
-                harness.state().actions.as_slice(),
-                [Action::EditMessage { index: 0, text }] if text.is_empty()
-            ));
-        }
+        assert_eq!(harness.state().2.len(), usize::from(image));
+        assert!(harness.state().2.iter().all(String::is_empty));
     }
 }
 

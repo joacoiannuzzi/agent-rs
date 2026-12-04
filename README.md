@@ -92,6 +92,12 @@ scripts/
 src/
   main.rs            logging and the panic hook, window setup and icon
   backend.rs         tokio runtime; network tasks report to the UI over a channel
+  backend/
+    tool_events.rs   tool results paired with their original turn and call
+    foreground.rs    foreground cancellation and patch effects that survive aborted waiters
+    effects.rs       tracks file-effect producers until shutdown has drained their events
+  turn.rs            UI-independent turn identities, rounds and terminal transitions
+  persistence.rs     ordered disk workers, repaint notifications and draining shutdown
   conversation.rs    chat transcript model
   attachment.rs      files and images attached to messages
   fs_util.rs         private atomic file writes
@@ -109,6 +115,8 @@ src/
   chats/
     mod.rs           saved chats: titles, ordering, create/delete
     store.rs         one JSON file per chat
+    worker.rs        ordered snapshots, startup loading and acknowledged deletion
+    worker/tests.rs  slow/failing storage, ordering, shutdown and private-file regressions
     groups.rs        sidebar date groups (Today, Yesterday, …)
     export.rs        Markdown and JSON export, JSON import
   codex/
@@ -142,6 +150,8 @@ src/
     output.rs        tool results as text for the model and the chat
     shared.rs        the connected tools, copied for a sub-agent to call
   tools/
+    call.rs          shared decoding and normalization of main-agent and sub-agent tool calls
+    call/tests.rs    wire formats, malformed calls and workdir normalization
     shell.rs         exec_command: runs a command in your shell
     shell_env/       shell snapshot: what ~/.zshrc or ~/.bashrc sets up, captured once
                      per run (mod.rs: sharing it, wrapping commands; capture.rs:
@@ -164,6 +174,7 @@ src/
     agent.rs         sub-agents: their own model loop, rounds, the final report
     agent/calls.rs   running a sub-agent's tool calls, checked by the approval mode
     agent/extras.rs  MCP tools and load_skill for sub-agents
+    agent/tests/approval.rs  mode changes while a classifier request is pending
   skills/
     mod.rs           finding skill folders (SKILL.md), project over user
     frontmatter.rs   forgiving SKILL.md frontmatter reader
@@ -190,6 +201,8 @@ src/
     agent/tasks.rs   background commands and sub-agents in the loop, task news turns
     agent/saved.rs   saving project rules from approval cards, running calls they cover
     agent/hooks.rs   hooks in the loop: around tool calls, on sending, when a turn ends
+    agent/events.rs  records effects for their original owner and rejects stale reply events
+    persistence.rs   applies storage acknowledgements and drains final effects on exit
     hooks.rs         hooks.json as loaded, reading it again, opening it
     mcp.rs           MCP events, adding/editing/removing servers, sign-in, the config file
     mcp_form.rs      the add/edit server dialog's fields and checks
@@ -204,14 +217,20 @@ src/
     composer_state.rs  prompt history, attachments, Esc to stop
     transcript.rs    edit, regenerate and branch
     checkpoints.rs   recording patches, reverting and rewinding turns, opening diffs
+    checkpoints/background.rs  queues checkpoint jobs with request identities
+    checkpoints/background/disk.rs  worker-owned history, blobs, diffs and safe reverts
+    checkpoints/background/completion.rs  applies matching results and guards rewinds
+    checkpoints/background/tests.rs  ordering, stale confirmations and corrupt history
     ui_tools.rs      pinned plan, answering questions, 1–4 shortcuts
     skills.rs        skill scans off the UI thread, on/off, load_skill runs
     project_docs.rs  project instructions read off the UI thread, per folder
     action.rs        actions views emit
     state.rs         login, models, composer state
     theme.rs         colors, fonts, spacing
-    views/           login, header, sidebar, chat (+ chat/: find, buttons, time,
-                     changes: review and revert on turns), diff (review and
+    views/           login, header, sidebar, chat/ (mod: state and scrolling;
+                     messages, assistant, actions and editor; tool_card/: cards,
+                     headers and patch diffs; find, buttons, time, changes),
+                     diff (review and
                      revert dialogs),
                      composer (+ skill_picker: the / and @ menus,
                      file_picker: the @ menu's files), attachments,
@@ -222,6 +241,13 @@ src/
                      inspector/ (conversation info panel: overview, context,
                      activity, environment)
 ```
+
+Tool operations capture their chat, turn generation and call id when they start.
+Results from an older turn cannot modify the active reply, but file changes still
+reach the original chat's undo history. Stopping or failing a turn cancels foreground
+work without stopping deliberately backgrounded tasks. A patch worker that has
+already begun may finish after cancellation; it reports its changes before shutdown
+drains storage. File reverts wait until no such effects are pending.
 
 ## Shell tool
 
@@ -460,6 +486,9 @@ Allowed calls run marked *auto-approved*, with the reason on the card; the rest 
 you with the reason shown. Checks count against your ChatGPT plan's usage like chat
 messages. The model is told that some calls run without you seeing them first.
 
+Changing to Ask while a sub-agent is waiting for the classifier invalidates that
+pending authorization. It does not stop commands that have already started.
+
 ## Always allow in a project
 
 **Always allow** lasts for one chat. To keep a rule, open the small menu next to it on a
@@ -637,6 +666,16 @@ The search box above the list (⌘K / Ctrl+K) filters chats by title and message
 Escape clears it. **Import chat…** in the account menu or Settings adds a JSON export as a
 new chat. Chats stay on disk after signing out.
 
+Chat saves are queued in order on a storage worker, rather than writing and syncing
+files from the UI thread. Pending saves are drained when the app closes. A failed
+delete leaves the chat and its undo history available; undo history is removed only
+after the chat file was successfully deleted.
+
+Editing or regenerating a message keeps its manually attached files and images,
+including messages with no text. Branching copies the conversation and its working
+folder, but does not copy its approval shortcuts. Branches copy messages directly in
+memory; reading older saved formats is a separate operation.
+
 After a reply finishes, the model (again at its lightest effort) guesses your likely next
 message and shows it dimmed in the empty message box. Tab (or → in the empty box) puts it in
 the box, so Tab then Enter sends it; typing anything hides it. Turn it off with **Suggest next
@@ -696,6 +735,10 @@ writes a handoff summary that replaces the older messages in what it is sent nex
 transcript keeps them, with an *Earlier messages summarized* divider). Sending compacts
 automatically first once the latest reply passed 85% of the window. The summary is saved
 with the chat.
+
+A pending summary is applied only if the messages it summarized still match. Editing,
+regenerating or rewinding that part of the chat invalidates the old result; a turn
+waiting for it continues without using a stale summary.
 
 ## Composer
 

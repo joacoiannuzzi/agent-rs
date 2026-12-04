@@ -11,6 +11,7 @@ use crate::backend::TaskId;
 use crate::chats::ChatId;
 use crate::codex::{CompactRequest, ModelInfo, Usage, transcript};
 use crate::conversation::{Compaction, Conversation, Message};
+use crate::turn::TurnId;
 
 /// Sending compacts first once the last reply filled this share of the window.
 const AUTO_COMPACT_AT: f64 = 0.85;
@@ -25,15 +26,15 @@ struct CompactJob {
     chat_id: ChatId,
     /// Exact input prefix, checked again before accepting the result.
     source: CompactSource,
-    /// A turn waits for the summary; its round starts once it's in.
-    resume: bool,
+    /// Only this turn may be resumed by the result, even in the same chat.
+    waiter: Option<TurnId>,
 }
 
 impl CompactJob {
     /// A completed job releases its waiting turn even if its summary is stale.
     /// A newer turn's prompt hooks must still finish before any request starts.
-    fn should_resume(&self, streaming: Option<&str>, chatting: bool, hooks_busy: bool) -> bool {
-        self.resume && streaming == Some(self.chat_id.as_str()) && !chatting && !hooks_busy
+    fn should_resume(&self, turn: Option<&TurnId>, chatting: bool, hooks_busy: bool) -> bool {
+        self.waiter.is_some() && self.waiter.as_ref() == turn && !chatting && !hooks_busy
     }
 }
 
@@ -116,7 +117,7 @@ impl AgentApp {
         if let Some(job) = &mut self.context.job {
             // Already summarizing this chat: wait for it rather than start another.
             if job.chat_id == chat_id {
-                job.resume = true;
+                job.waiter = self.turn.active().cloned();
             }
             return job.chat_id == chat_id;
         }
@@ -154,7 +155,11 @@ impl AgentApp {
             id,
             chat_id: chat_id.to_owned(),
             source,
-            resume,
+            waiter: self
+                .turn
+                .active()
+                .filter(|turn| resume && turn.chat_id == chat_id)
+                .cloned(),
         });
         true
     }
@@ -178,7 +183,7 @@ impl AgentApp {
         // A discarded stale result releases a waiting turn too: it continues
         // with the current full context, never with the obsolete summary.
         if job.should_resume(
-            self.streaming.as_deref(),
+            self.turn.active(),
             self.backend.is_chatting(),
             self.hooks.prompt.is_some() || !self.hooks.post_running.is_empty(),
         ) {
@@ -358,20 +363,29 @@ mod tests {
     fn discarded_summary_releases_waiter_without_bypassing_new_hooks() {
         let mut c = Conversation::default();
         reply(&mut c, 90_000);
+        let mut turns = crate::turn::TurnController::default();
+        turns.begin("chat".into());
         let job = CompactJob {
             id: 1,
             chat_id: "chat".into(),
             source: CompactSource::capture(&c, 2).unwrap(),
-            resume: true,
+            waiter: turns.active().cloned(),
         };
         c.truncate(0);
         start_turn(&mut c);
         assert!(!job.source.apply(&mut c, "obsolete".into()));
-        assert!(job.should_resume(Some("chat"), false, false));
-        assert!(!job.should_resume(Some("chat"), false, true));
-        assert!(!job.should_resume(Some("chat"), true, false));
-        assert!(!job.should_resume(Some("other"), false, false));
+        assert!(job.should_resume(turns.active(), false, false));
+        assert!(!job.should_resume(turns.active(), false, true));
+        assert!(!job.should_resume(turns.active(), true, false));
         assert!(!job.should_resume(None, false, false));
+        turns.finish();
+        turns.begin("chat".into());
+        // A new turn in the same chat may be waiting on tools, not on this
+        // summary. The old result must not start a request and cancel its tools.
+        assert!(!job.should_resume(turns.active(), false, false));
+        turns.finish();
+        turns.begin("other".into());
+        assert!(!job.should_resume(turns.active(), false, false));
         assert!(c.compaction().is_none());
     }
 }

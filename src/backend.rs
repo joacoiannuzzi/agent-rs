@@ -1,6 +1,7 @@
 //! Runs network work on a tokio runtime and reports back to the UI thread
 //! through a channel, waking egui on every event.
 
+mod effects;
 mod foreground;
 mod tool_events;
 use tool_events::ToolEmitter;
@@ -168,6 +169,8 @@ pub struct Backend {
     background: HashMap<String, JoinHandle<()>>,
     /// Where to send what is typed into each interactive command.
     inputs: HashMap<String, tokio::sync::mpsc::UnboundedSender<Vec<u8>>>,
+    /// Includes blocking patches that outlive their aborted async wrapper.
+    effects: effects::Effects,
 }
 
 impl Backend {
@@ -212,6 +215,7 @@ impl Backend {
             mcp,
             background: HashMap::new(),
             inputs: HashMap::new(),
+            effects: Default::default(),
         }
     }
 
@@ -221,6 +225,32 @@ impl Backend {
 
     pub fn poll(&self) -> Vec<BackendEvent> {
         self.rx.try_iter().collect()
+    }
+
+    pub fn has_pending_effects(&self) -> bool {
+        self.effects.is_pending()
+    }
+
+    /// Shutdown only: stop producers, then wait for durable file-effect events.
+    /// The caller must drain these into checkpoint storage before flushing it.
+    pub fn shutdown_work(&mut self) -> Vec<BackendEvent> {
+        let mut handles = std::mem::take(&mut self.tools);
+        if let Some(task) = self.chat.take() {
+            handles.push(task.handle);
+        }
+        handles.extend(self.background.drain().map(|(_, task)| task));
+        self.inputs.clear();
+        self.cancel_login();
+        for task in &handles {
+            task.abort();
+        }
+        self.rt.block_on(async {
+            for task in handles {
+                let _ = task.await;
+            }
+        });
+        self.effects.wait();
+        self.poll()
     }
 
     fn take_id(&mut self) -> TaskId {
@@ -309,7 +339,7 @@ impl Backend {
     /// reports its effects to the original owner even after cancellation.
     pub fn run_patch(&mut self, operation: Operation, patch_text: String, dir: PathBuf) {
         let emit = ToolEmitter::new(self.emitter.clone(), operation);
-        let handle = foreground::patch(self.rt.handle(), emit, move || {
+        let handle = foreground::patch(self.rt.handle(), emit, self.effects.track(), move || {
             patch::apply(&patch_text, &dir)
         });
         self.tools.retain(|task| !task.is_finished());
@@ -433,26 +463,31 @@ impl Backend {
         let client = self.client.clone();
         let emit = self.emitter.clone();
         let id = task_id.clone();
+        let lease = self.effects.track();
         let handle = self.rt.spawn(async move {
             let updates = emit.clone();
             let update_id = id.clone();
             let owner = operation.clone();
-            let result = subagent::run(&client, job, move |update| match update {
-                Update::Activity(activity) => updates.send(BackendEvent::TaskActivity {
-                    operation: owner.clone(),
-                    task_id: update_id.clone(),
-                    activity,
-                }),
-                Update::Log(line) => updates.send(BackendEvent::TaskOutput {
-                    operation: owner.clone(),
-                    task_id: update_id.clone(),
-                    chunk: format!("{}\n", line.trim_end()),
-                }),
-                Update::Patch { call_id, changes } => updates.send(BackendEvent::TaskPatch {
-                    operation: owner.clone(),
-                    call_id,
-                    changes,
-                }),
+            let result = subagent::run(&client, job, move |update| {
+                // A blocking patch keeps a clone of this callback after abort.
+                let _lease = &lease;
+                match update {
+                    Update::Activity(activity) => updates.send(BackendEvent::TaskActivity {
+                        operation: owner.clone(),
+                        task_id: update_id.clone(),
+                        activity,
+                    }),
+                    Update::Log(line) => updates.send(BackendEvent::TaskOutput {
+                        operation: owner.clone(),
+                        task_id: update_id.clone(),
+                        chunk: format!("{}\n", line.trim_end()),
+                    }),
+                    Update::Patch { call_id, changes } => updates.send(BackendEvent::TaskPatch {
+                        operation: owner.clone(),
+                        call_id,
+                        changes,
+                    }),
+                }
             })
             .await;
             emit.send(BackendEvent::TaskFinished {

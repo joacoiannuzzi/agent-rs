@@ -209,6 +209,9 @@ impl AgentApp {
             return;
         };
         let open = self.current.as_deref() == Some(chat_id);
+        // Queue the rollback before deleting a newly created chat. If deletion
+        // fails, disk must not retain the prompt that the hook just rejected.
+        self.persist(chat_id);
         if taken.remove_chat {
             if let Err(e) = self.chats.delete(chat_id) {
                 self.notice = Some(e);
@@ -216,8 +219,6 @@ impl AgentApp {
             if open {
                 self.new_chat_workdir = workdir;
             }
-        } else {
-            self.persist(chat_id);
         }
         let mut message = reason;
         match taken.give_back {

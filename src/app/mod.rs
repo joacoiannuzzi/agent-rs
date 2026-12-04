@@ -703,7 +703,6 @@ impl eframe::App for AgentApp {
     }
 
     fn on_exit(&mut self) {
-        self.stop_turn();
-        self.flush_persistence();
+        self.shutdown_persistence();
     }
 }

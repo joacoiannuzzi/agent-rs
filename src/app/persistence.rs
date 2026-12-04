@@ -2,9 +2,32 @@
 
 use super::AgentApp;
 use super::action::Action;
+use crate::backend::{BackendEvent, ToolEvent};
 use crate::chats::worker::Event;
 
 impl AgentApp {
+    /// Final effects are handled without starting task-news turns or network work.
+    pub(super) fn shutdown_persistence(&mut self) {
+        self.stop_turn();
+        for event in self.backend.shutdown_work() {
+            match event {
+                BackendEvent::Tool {
+                    operation,
+                    event: ToolEvent::PatchFinished(output),
+                } => self.record_patch(&operation, &output.changes),
+                BackendEvent::TaskPatch {
+                    operation,
+                    call_id,
+                    changes,
+                } => {
+                    self.record_task_patch(&operation, &call_id, &changes);
+                }
+                _ => {}
+            }
+        }
+        self.flush_persistence();
+    }
+
     /// Navigation stays usable while files are restored, but no new tool work starts.
     pub(super) fn persistence_allows(&mut self, action: &Action) -> bool {
         let busy = self.checkpoints.is_applying()

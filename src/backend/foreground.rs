@@ -3,6 +3,7 @@
 use tokio::runtime::Handle;
 use tokio::task::JoinHandle;
 
+use super::effects::Lease;
 use super::{ToolEmitter, ToolEvent};
 use crate::tools::patch::PatchOutput;
 
@@ -17,11 +18,13 @@ pub(super) fn cancel(tasks: &mut Vec<JoinHandle<()>>) {
 pub(super) fn patch(
     runtime: &Handle,
     emit: ToolEmitter,
+    lease: std::sync::Arc<Lease>,
     apply: impl FnOnce() -> PatchOutput + Send + 'static,
 ) -> JoinHandle<()> {
     runtime.spawn(async move {
         let worker_emit = emit.clone();
         let result = tokio::task::spawn_blocking(move || {
+            let _lease = lease;
             let output = apply();
             worker_emit.send(ToolEvent::PatchFinished(output));
         })
@@ -75,7 +78,8 @@ mod tests {
         let workdir = dir.clone();
         let (started_tx, started_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel();
-        let task = patch(runtime.handle(), emit, move || {
+        let effects = crate::backend::effects::Effects::default();
+        let task = patch(runtime.handle(), emit, effects.track(), move || {
             started_tx.send(()).unwrap();
             release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
             patch::apply(
@@ -92,6 +96,7 @@ mod tests {
             assert!(turns.operation("call-reused-in-b").is_some());
         }
         release_tx.send(()).unwrap();
+        effects.wait();
         let event = rx.recv_timeout(Duration::from_secs(5)).unwrap();
         let BackendEvent::Tool {
             operation: owner,

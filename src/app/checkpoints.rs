@@ -411,7 +411,10 @@ impl AgentApp {
             return;
         };
         if self.checkpoint_chat_busy(&chat_id) {
-            self.notice = Some("Stop this chat's running tasks before reverting files.".into());
+            self.notice = Some(
+                "Stop running turns and tasks, and wait for pending file changes before reverting."
+                    .into(),
+            );
             return;
         }
         let scope = if rewind {
@@ -447,7 +450,10 @@ impl AgentApp {
             return;
         }
         if self.checkpoint_chat_busy(&dialog.chat_id) {
-            self.notice = Some("Stop this chat's running tasks before reverting files.".into());
+            self.notice = Some(
+                "Stop running turns and tasks, and wait for pending file changes before reverting."
+                    .into(),
+            );
             return;
         }
         let Some(chat) = self.chats.get(&dialog.chat_id) else {

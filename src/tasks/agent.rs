@@ -203,7 +203,10 @@ async fn wrap_up(
 more tools. Reply now with your report: what you found or did, and what is left undone."
         ),
     ));
-    let (items, _) = round(client, job, &input, "Writing its report", on_update).await?;
+    let (items, incomplete) = round(client, job, &input, "Writing its report", on_update).await?;
+    if let Some(reason) = incomplete {
+        return Err(format!("Its report was cut short: {reason}"));
+    }
     let report = items
         .iter()
         .filter_map(message_text)

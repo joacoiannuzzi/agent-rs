@@ -7,6 +7,7 @@ use crate::app::settings_ui::Alert;
 impl AgentApp {
     pub(in crate::app) fn checkpoint_chat_busy(&self, id: &str) -> bool {
         self.streaming.is_some()
+            || self.backend.has_pending_effects()
             || self
                 .chats
                 .iter()

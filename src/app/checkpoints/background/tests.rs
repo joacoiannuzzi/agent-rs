@@ -207,6 +207,33 @@ fn cancellation_invalidates_results_and_deleted_histories_never_return() {
 }
 
 #[test]
+fn failed_cleanup_still_rejects_late_patch_effects() {
+    let (mut state, dir) = setup();
+    let path = dir.join("history/chat");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "cannot remove as a directory").unwrap();
+    state.forget("chat").unwrap();
+    state
+        .record("chat", "late-call", None, vec![change(&dir, "one", "two")])
+        .unwrap();
+    state.flush().unwrap();
+    assert!(
+        state
+            .worker
+            .poll()
+            .iter()
+            .any(|event| matches!(event, Event::Deleted(Some(_))))
+    );
+    assert!(state.forgotten.contains("chat"));
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "cannot remove as a directory"
+    );
+    drop(state);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn corrupt_index_is_reported_without_overwriting_undo() {
     let (state, dir) = setup();
     let path = dir.join("history/chat/index.json");

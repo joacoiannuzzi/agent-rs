@@ -26,10 +26,11 @@ async fn classify_while_changing_mode(
     let auth =
         crate::auth::AuthStore::in_memory(http.clone(), crate::auth::tokens_for_tests("acct"));
     let client = CodexClient::with_base_url(http, auth, &base);
-    let activities = std::sync::Mutex::new(Vec::new());
-    let on_update = |update| {
+    let activities = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let recorded = activities.clone();
+    let on_update = move |update| {
         if let Update::Activity(line) = update {
-            activities.lock().unwrap().push(line);
+            recorded.lock().unwrap().push(line);
         }
     };
     let change_mode = async {
@@ -45,7 +46,7 @@ async fn classify_while_changing_mode(
     .expect("the call must reach the classifier and finish after its response");
     let request = requests.recv().await.unwrap();
     assert_eq!(request["model"], "checker");
-    (output, activities.into_inner().unwrap())
+    (output, activities.lock().unwrap().clone())
 }
 
 fn assert_stale(output: &Value, activities: &[String]) {

@@ -61,7 +61,9 @@ impl AgentApp {
         self.persist(&id);
         self.hint.clear();
         self.begin_turn(&id);
-        self.request_round(&id);
+        if !self.compact_before_send(&id) {
+            self.request_round(&id);
+        }
     }
 
     /// Opens a new chat with a copy of the open chat's messages up to and
